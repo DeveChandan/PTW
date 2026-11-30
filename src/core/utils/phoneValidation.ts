@@ -66,12 +66,12 @@ export function validatePhoneNumber(phone: string, isRequired = true): PhoneVali
 
 /**
  * Strips disallowed characters while typing and enforces max string length.
- */
+*/
 export function sanitizePhoneNumber(input: string, maxChars = 16): string {
   if (!input) return '';
-  // Preserve leading plus if present, strip other non-allowed characters
   const hasPlus = input.startsWith('+');
   const cleaned = input.replace(/[^\d\s\-()]/g, '');
+  // Preserve leading plus if present, strip other non-allowed characters
   const result = hasPlus && !cleaned.startsWith('+') ? `+${cleaned}` : cleaned;
   return result.slice(0, maxChars);
 }

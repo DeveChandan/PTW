@@ -93,21 +93,7 @@ for d in draw:
  if cell in cells:continue
  cells.add(cell);trees.append(world((x,y)))
 # Road centre lines traced in PDF coordinates. Widths are schematic, matching the visible corridors.
-roads=[[[140,126],[655,146],[1105,167]],[[145,254],[413,254]],[[269,149],[272,334],[270,445],[315,594],[353,665]],[[414,150],[414,658]],[[501,165],[501,645]],[[662,205],[662,483]],[[766,329],[766,486]],[[843,329],[843,591]],[[1051,207],[1050,483]],[[419,204],[660,204],[1051,210]],[[503,275],[659,275]],[[501,329],[1050,329]],[[272,370],[501,370]],[[416,431],[501,431]],[[503,490],[1049,490]],[[419,556],[501,556]],[[320,599],[413,599]],[[354,666],[967,614],[1051,490]],[[701,491],[701,624]],[[843,548],[967,548]],[[968,679],[1147,661]],[[975,700],[1101,688],[1125,715],[1137,791]],[[975,700],[952,794],[909,860],[887,951],[888,1028],[1042,1028]],[[952,804],[1141,804]],[[1141,804],[1177,1028],[1078,1028]]]
-# Reviewed against the source corridors; retain bends instead of crossing facilities.
-roads[2]=[[276,149],[276,260],[270,275],[270,435],[264,442],[264,493],[276,526],[304,588],[353,665]]
-roads[3]=[[420,150],[420,364],[392,374],[392,548],[413,558],[413,645]]
-roads[8]=[[1057,207],[1057,483]]
-roads[11]=[[501,329],[650,329],[662,326],[835,326],[843,334]]
-roads[13]=[[392,431],[501,431]]
-roads[14]=[[503,496],[690,496],[705,490],[835,490]]
-roads[16]=[[320,599.7],[413,599.7]]
-roads[18]=[[704,491],[704,624]]
-roads[19]=[[843,544.7],[967,544.7]]
-roads[17]=[[354,666],[954,614],[1057,490]]
-roads.extend([[[843,498],[1035,498],[1057,483]],[[920,318],[1057,318]]])
-roads[25]=[[843,494],[1035,494],[1057,483]] # North of the recovered Control Room footprint.
-roads[9]=[[419,204],[660,204],[835,204],[850,211],[1051,211]] # Follow the corridor below the reservoir.
+roads=json.loads(Path('src/features/map/reviewedRoads.json').read_text(encoding='utf-8'))['roads']
 boundary=[[135,122],[1106,162],[1120,470],[1138,665],[1200,1045],[1073,1045],[1069,1008],[1049,1007],[1046,1045],[870,1040],[867,1015],[880,904],[909,844],[943,791],[968,686],[360,704],[315,623],[238,495],[177,387],[143,256],[135,122]]
 # Keep schematic road shoulders outside raised CAD footprints, including tight corridors.
 def point_segment(p,a,b):
@@ -123,6 +109,8 @@ road_widths=[]
 for line in road_points:
  widths=[]
  for a,b in zip(line,line[1:]):
+  if any(inside(a,s['points']) or inside(b,s['points']) for s in shapes if s['kind']!='yard'):
+   raise ValueError(f'Road endpoint lies inside a raised outline: {a} -> {b}')
   clearance=min(edge_distance(a,b,c,s['points'][i-1]) for s in shapes if s['kind']!='yard' for i,c in enumerate(s['points']))
   if clearance<.5:raise ValueError(f'Road intersects a raised outline: {a} -> {b}: '+str([(s['id'],s['name']) for s in shapes if s['kind']!='yard' and min(edge_distance(a,b,c,s['points'][i-1]) for i,c in enumerate(s['points']))<.5]))
   widths.append(round(min(15,2*(clearance-.35)),3))

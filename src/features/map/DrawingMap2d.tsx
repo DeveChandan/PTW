@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {DRAWING,DRAWING_IMAGE} from './drawingMap';
 import type {DrawingSceneProps} from './DrawingThreeScene';
-export function DrawingMap2d({selected,focusRequest,command,onSelect,onError}:DrawingSceneProps){
+export function DrawingMap2d({selected,focusRequest,command,onSelect,onError,operations=[]}:DrawingSceneProps){
  const svg=useRef<SVGSVGElement>(null);
  const lastCommand=useRef(command.id);
  const [view,setView]=useState({x:0,y:0,width:DRAWING.width,height:DRAWING.height});
@@ -19,6 +19,12 @@ export function DrawingMap2d({selected,focusRequest,command,onSelect,onError}:Dr
  onPointerCancel={()=>{drag.current=null;}}>
  <image href={DRAWING_IMAGE} width={DRAWING.width} height={DRAWING.height} onError={onError}/>
  {DRAWING.locations.map(item=><circle key={item.id} cx={item.x} cy={item.y} r={radius} fill={selected?.id===item.id?'#0369a1':'#0e7490'} fillOpacity={.8} stroke="white" strokeWidth={radius*.2}><title>{item.name}</title></circle>)}
+ {operations.map(marker=>{const item=DRAWING.locations.find(l=>l.id===marker.locationId);if(!item)return null;return <g key={item.id} transform={`translate(${item.x+radius*2},${item.y-radius*5})`} role="button" tabIndex={0} aria-label={`${item.name}: ${marker.permits} permits, ${marker.persons} recorded personnel; ${marker.summary||''}${marker.unknownPersons?' plus unknown quantities':''}`} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onSelect(item);}}} onPointerDown={e=>e.stopPropagation()} onPointerUp={e=>{e.stopPropagation();onSelect(item);}} style={{cursor:'pointer'}}>
+  <rect x={-radius} y={-radius*2} width={radius*10} height={radius*5.5} rx={radius} fill="#ffffff" fillOpacity={.64} stroke={marker.tone==='due'?'#be123c':marker.tone==='pending'?'#b45309':marker.tone==='done'?'#047857':marker.active?'#047857':'#0e7490'} strokeWidth={radius*.2}/>
+  <g fill={marker.active?'#047857':'#0e7490'} className={marker.active?'motion-safe:animate-pulse':''}><circle cy={-radius*.3} r={radius*.7}/><path d={`M${-radius} ${radius*2}v${-radius*.5}a${radius} ${radius} 0 0 1 ${radius*2} 0v${radius*.5}z`}/></g>
+  <text x={radius*2} y={radius*.8} fill="#0f172a" fontSize={radius*1.5}>{marker.persons}{marker.unknownPersons?'+?':''}</text><text x={radius*5} y={radius*.8} fill="#475569" fontSize={radius}>{`P${marker.permits}`}</text>
+  <text x={0} y={radius*2.7} fill={marker.tone==='due'?'#9f1239':marker.tone==='pending'?'#92400e':'#115e59'} fontSize={radius*.9}>{marker.tone==='done'?'✓ Done':marker.tone==='due'?'Gas due':marker.tone==='pending'?'Pending':marker.tone==='updated'?'Updated':marker.tone==='unknown'?'Unknown':marker.active?'Working':'Permit'}</text><title>{item.name} · {marker.permits} permits · {marker.persons} recorded personnel · {marker.summary||'Permit records'}</title>
+ </g>;})}
  {selected&&<g pointerEvents="none"><circle cx={selected.x} cy={selected.y} r={radius*2.8} fill="none" stroke="#007fa7" strokeWidth={radius*.5}/><path d={`M${selected.x} ${selected.y-radius*3}v${-radius*6}`} stroke="#007fa7" strokeWidth={radius*.6}/><circle cx={selected.x} cy={selected.y-radius*9} r={radius*1.5} fill="#007fa7"/></g>}
  </svg>;
 }

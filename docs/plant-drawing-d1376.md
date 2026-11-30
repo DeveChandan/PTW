@@ -1,5 +1,15 @@
 # GFL A drawing integration
 
+## Road connectivity and surface correction — 2026-11-09
+
+Reviewed the road centerlines against the original drawing and corrected short-ended junctions on the north, central, eastern and southern routes. The reviewed source now contains 30 polylines in `reviewedRoads.json`, in original PDF coordinates. The rebuild script consumes that file, retains the existing 219 structures, and checks road/shoulder clearance against raised footprints.
+
+Removed the unsupported continuation beneath the fire-water reservoir. The eastern ring joins the northern road instead. Added the source-corridor links between northern utility blocks and followed the southern road around the boundary notch. The external access road across the GIDC corridor remains a separate component: no cross-boundary/gate access is inferred. The main network, southern network and external access road therefore form three intentional components.
+
+The 3D renderer now builds three shared surface meshes for shoulders, asphalt and lane markings rather than separate box meshes per segment and dash. Rounded end/join patches close bend gaps, common surface coordinates keep the asphalt appearance continuous, and markings are suppressed at junctions and in narrow corridors. Widths remain schematic and constrained by the available drawing clearance; this is not a surveyed road or navigation model.
+
+Verification: reviewed the corrected PDF overlay and a plan rendering of the exact triangles used by Three.js. Automated checks cover the three expected network components, centerline/shoulder clearance, upward-facing finite triangles, render surface count and markings clear of intersections. Interactive browser verification remains separate from these geometry checks.
+
 ## PDF alignment review — 2026-11-05
 
 The current model contains **219 footprints and facility areas**, including **99 reviewed additions** to the previous 120. The review reconstructed split CAD linework, inspected the resulting outlines over the rendered original PDF, and linked all non-gate locations in the existing 87-location directory. Six previously unnamed parts were linked to R-125 Plant, PVDF Plant and Fluoro Intermediate Plant. The material-entry corridor was corrected from a raised building to a ground reservation.

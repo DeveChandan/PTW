@@ -23,10 +23,10 @@ export function PlantSceneLoader(props: DrawingSceneProps) {
   }, [ready]);
   return <SceneBoundary onError={props.onError}>
     <Suspense fallback={null}><Scene {...props} onReady={() => setReady(true)}/></Suspense>
-    {!ready && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#071622] p-6 text-center">
+    {!ready && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-50/95 p-6 text-slate-800 backdrop-blur-xl text-center">
       <p role="status" className="text-sm">Loading the 3D plant map…</p>
-      <p className="max-w-sm text-xs text-slate-400">The 2D plan will open if 3D cannot start within 20 seconds.</p>
-      <button className="rounded-lg border border-cyan-500 px-4 py-2 text-sm text-cyan-100" onClick={props.onError}>Open 2D plan now</button>
+      <p className="max-w-sm text-xs text-slate-600">The 2D plan will open if 3D cannot start within 20 seconds.</p>
+      <button className="plant-glass-control rounded-xl border px-4 py-2 text-sm" onClick={props.onError}>Open 2D plan now</button>
     </div>}
   </SceneBoundary>;
 }

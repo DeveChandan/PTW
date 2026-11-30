@@ -4,6 +4,7 @@ import {DRAWING} from './drawingMap';
 import {industrialDetail} from './industrialDetail';
 import {buildingDetail} from './buildingDetail';
 import {surfaceGrain,slabJoints} from './plantSurface';
+import {buildRoadSurfaces} from './roadGeometry';
 
 // Footprints and vegetation positions come from D1376. Vertical details are illustrative.
 export function buildPlantWorld(){
@@ -17,7 +18,15 @@ export function buildPlantWorld(){
  const x=(v:number)=>v-DRAWING.width/2,z=(v:number)=>v-DRAWING.height/2;
  mesh(new THREE.BoxGeometry(2300,8,2050),materials.ground,0,-5,0);
  const segment=(a:number[],b:number[],width:number,height:number,material:THREE.Material,y:number)=>{const dx=b[0]-a[0],dz=b[1]-a[1];const m=mesh(new THREE.BoxGeometry(width,height,Math.hypot(dx,dz)),material,x((a[0]+b[0])/2),y,z((a[1]+b[1])/2));m.rotation.y=Math.atan2(dx,dz);return m;};
- data.roads.forEach((line,roadIndex)=>line.slice(1).forEach((b,i)=>{const a=line[i],width=data.roadWidths[roadIndex][i];segment(a,b,width,1,materials.pad,0);segment(a,b,Math.max(1,width-2),1,materials.road,.6);const length=Math.hypot(b[0]-a[0],b[1]-a[1]);for(let t=6;t<length-6;t+=18){const u=t/length,v=Math.min(t+6,length)/length;segment([a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u],[a[0]+(b[0]-a[0])*v,a[1]+(b[1]-a[1])*v],.6,.1,materials.line,1.2);}}));
+ const roads=buildRoadSurfaces(data.roads,data.roadWidths);
+ materials.road.color.setHex(0x596269);materials.road.roughness=1;
+ const roadShoulder=new THREE.MeshStandardMaterial({color:0xb8bdba,roughness:1,map:grain});
+ for(const [points,height,material] of [[roads.shoulder,.1,roadShoulder],[roads.asphalt,.2,materials.road],[roads.markings,.23,materials.line]] as const){
+  const vertices:number[]=[],uv:number[]=[];
+  for(let i=0;i<points.length;i+=2){vertices.push(x(points[i]),height,z(points[i+1]));uv.push(points[i]/100,points[i+1]/100);}
+  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geometry.computeVertexNormals();
+  const surface=mesh(geometry,material);surface.castShadow=false;surface.userData.roadSurface=true;
+ }
  data.boundary.slice(1).forEach((b,i)=>segment(data.boundary[i],b,2,5,materials.wall,2));
  const inside=(px:number,py:number,points:number[][])=>{let yes=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const a=points[i],b=points[j];if((a[1]>py)!==(b[1]>py)&&px<(b[0]-a[0])*(py-a[1])/(b[1]-a[1])+a[0])yes=!yes;}return yes;};
  const occupied=data.structures.filter(s=>s.kind==='building'||s.kind==='tank').map(s=>({id:s.id,minX:Math.min(...s.points.map(p=>p[0])),maxX:Math.max(...s.points.map(p=>p[0])),minY:Math.min(...s.points.map(p=>p[1])),maxY:Math.max(...s.points.map(p=>p[1]))}));
