@@ -33,7 +33,7 @@ const SOURCES: { id: WorkSource; title: string; share: string; description: stri
     id: 'order',
     title: 'Maintenance Order',
     share: '13% of work',
-    description: 'PM01 / PM03 / PM05 / PM06 / PM07 / PM08 scheduled maintenance orders',
+    description: 'PM01 / PM02 / PM05 / PM06 / PM07 / PM08 scheduled maintenance orders',
     icon: 'build'
   },
   {

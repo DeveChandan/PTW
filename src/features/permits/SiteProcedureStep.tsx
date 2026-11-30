@@ -493,9 +493,9 @@ export function SiteProcedureStep({
 
               let placeholder = `Enter ${field.label.toLowerCase()}...`;
               if (field.code === 'FWNM') placeholder = 'Enter fire watch person name (Mandatory for Hot Work)...';
-              else if (field.code === 'FWCT') placeholder = 'Enter 10-digit mobile number (Mandatory for Hot Work)...';
+              else if (field.code === 'FWCT') placeholder = 'Enter 10-digit mobile number (optional)...';
               else if (field.code === 'SBNM') placeholder = 'Enter standby person name (Mandatory for Confined Space)...';
-              else if (field.code === 'SBCT') placeholder = 'Enter 10-digit mobile number (Mandatory for Confined Space)...';
+              else if (field.code === 'SBCT') placeholder = 'Enter 10-digit mobile number (optional)...';
               else if (field.code === 'RESC') placeholder = 'Enter rescue plan reference (Mandatory for Confined Space)...';
               else if (field.code === 'RIGP') placeholder = 'Enter rigging plan approval reference (Mandatory for Rigging)...';
               else if (field.code === 'CHEM') placeholder = 'Enter chemicals / contents of line or equipment...';

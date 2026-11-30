@@ -3373,47 +3373,35 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         };
       }
 
-      // 4. Fire Watch Contact Phone (FWCT): Mandatory 10-digit phone for Hot Work
+      // 4. Fire Watch Contact Phone (FWCT): Optional; validate 10-digit format when provided
       if (hasHotWork) {
         const fwContact = (sitePlan.fields.FWCT || '').trim();
-        if (!fwContact || fwContact === '0') {
-          return {
-            valid: false,
-            message: 'Fire watch contact phone (FireWatchContact) is mandatory for Hot Work operations in Section D. Enter a valid 10-digit mobile number.',
-            fieldId: 'procedure-field-FWCT',
-            targetTab: 'procedure'
-          };
-        }
-        const fwVal = validatePhoneNumber(fwContact, true);
-        if (!fwVal.isValid) {
-          return {
-            valid: false,
-            message: `Fire Watch Contact Phone: ${fwVal.error}`,
-            fieldId: 'procedure-field-FWCT',
-            targetTab: 'procedure'
-          };
+        if (fwContact && fwContact !== '0') {
+          const fwVal = validatePhoneNumber(fwContact, false);
+          if (!fwVal.isValid) {
+            return {
+              valid: false,
+              message: `Fire Watch Contact Phone: ${fwVal.error}`,
+              fieldId: 'procedure-field-FWCT',
+              targetTab: 'procedure'
+            };
+          }
         }
       }
 
-      // 5. Standby Person Contact Phone (SBCT): Mandatory 10-digit phone for Confined Space Entry
+      // 5. Standby Person Contact Phone (SBCT): Optional; validate 10-digit format when provided
       if (hasConfinedSpace) {
         const sbContact = (sitePlan.fields.SBCT || '').trim();
-        if (!sbContact || sbContact === '0') {
-          return {
-            valid: false,
-            message: 'Standby person contact phone (StandByContact) is mandatory for Confined Space Entry in Section D. Enter a valid 10-digit mobile number.',
-            fieldId: 'procedure-field-SBCT',
-            targetTab: 'procedure'
-          };
-        }
-        const sbVal = validatePhoneNumber(sbContact, true);
-        if (!sbVal.isValid) {
-          return {
-            valid: false,
-            message: `Standby Person Contact Phone: ${sbVal.error}`,
-            fieldId: 'procedure-field-SBCT',
-            targetTab: 'procedure'
-          };
+        if (sbContact && sbContact !== '0') {
+          const sbVal = validatePhoneNumber(sbContact, false);
+          if (!sbVal.isValid) {
+            return {
+              valid: false,
+              message: `Standby Person Contact Phone: ${sbVal.error}`,
+              fieldId: 'procedure-field-SBCT',
+              targetTab: 'procedure'
+            };
+          }
         }
       }
 

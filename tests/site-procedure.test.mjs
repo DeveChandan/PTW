@@ -508,7 +508,7 @@ test('special safety roles and plan references are validated and serialized into
   assert.equal(serializedDefaults.FireWatchContact, '0');
   assert.equal(serializedDefaults.StandByContact, '0');
 
-  // 3. Hot work enforces mandatory FireWatchName and mandatory 10-digit FireWatchContact
+  // 3. Hot work enforces mandatory FireWatchName while FireWatchContact is optional (defaults to "0")
   const noFwPayload = payload('HOT', plan);
   noFwPayload.FireWatchName = '';
   noFwPayload._Safety = noFwPayload._Safety.filter(r => r.ItemCode !== 'FWNM' && r.ItemCode !== 'FWAT');
@@ -517,9 +517,10 @@ test('special safety roles and plan references are validated and serialized into
   const noFwPhonePayload = payload('HOT', plan);
   noFwPhonePayload.FireWatchContact = '0';
   noFwPhonePayload._Safety = noFwPhonePayload._Safety.filter(r => r.ItemCode !== 'FWCT');
-  assert.throws(() => preparePermitCreate(noFwPhonePayload), /FireWatchContact/);
+  const hotOptionalPhone = preparePermitCreate(noFwPhonePayload);
+  assert.equal(hotOptionalPhone.FireWatchContact, '0');
 
-  // 4. Confined Space Entry enforces mandatory StandByName, StandByContact and Rescue plan
+  // 4. Confined Space Entry enforces mandatory StandByName and Rescue plan while StandByContact is optional (defaults to "0")
   const confPlan = completePlan();
   const confPayload = payload('CONF', confPlan);
   confPayload.StandByName = '';
@@ -529,7 +530,8 @@ test('special safety roles and plan references are validated and serialized into
   const confNoPhonePayload = payload('CONF', confPlan);
   confNoPhonePayload.StandByContact = '0';
   confNoPhonePayload._Safety = confNoPhonePayload._Safety.filter(r => r.ItemCode !== 'SBCT');
-  assert.throws(() => preparePermitCreate(confNoPhonePayload), /StandByContact/);
+  const confOptionalPhone = preparePermitCreate(confNoPhonePayload);
+  assert.equal(confOptionalPhone.StandByContact, '0');
 
   const confNoRescuePayload = payload('CONF', confPlan);
   confNoRescuePayload.RiggingPlanRescuePlan = '';

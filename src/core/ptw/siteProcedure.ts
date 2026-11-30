@@ -164,9 +164,9 @@ export const PLAN_FIELDS = [
   { code: 'AP03', label: 'Proposed Approver III SAP user ID', user: true },
   { code: 'DIST', label: 'Affected safety district / countersignature reference' },
   { code: 'FWNM', label: 'Fire watch person name (FireWatchName)', applies: ['HOT'], required: true },
-  { code: 'FWCT', label: 'Fire watch contact phone (FireWatchContact)', applies: ['HOT'], phone: true, required: true },
+  { code: 'FWCT', label: 'Fire watch contact phone (FireWatchContact)', applies: ['HOT'], phone: true },
   { code: 'SBNM', label: 'Standby person name (StandByName)', applies: ['CONF', 'CSE'], required: true },
-  { code: 'SBCT', label: 'Standby person contact phone (StandByContact)', applies: ['CONF', 'CSE'], phone: true, required: true },
+  { code: 'SBCT', label: 'Standby person contact phone (StandByContact)', applies: ['CONF', 'CSE'], phone: true },
   { code: 'RESC', label: 'Rescue plan / arrangements reference (RiggingPlanRescuePlan)', applies: ['CONF', 'CSE'], reference: true, required: true },
   { code: 'DRAW', label: 'Isolation drawing reference', applies: ['CONF', 'CSE', 'LINE', 'LBRK'], reference: true },
   { code: 'RIGP', label: 'Rigging plan and approval reference (RiggingPlanRescuePlan)', applies: ['RIGG', 'RIG'], reference: true, required: true },
@@ -327,19 +327,21 @@ export function validateSitePermit(payload: PermitDeepInsertPayload): void {
     const fw = payload.FireWatchName || value('FWNM') || value('FWAT');
     if (!fw) throw new Error('Fire watch person name (FireWatchName) is mandatory for Hot Work operations.');
     const fwContact = (payload.FireWatchContact || value('FWCT') || '').trim();
-    if (!fwContact || fwContact === '0') throw new Error('Fire watch contact phone (FireWatchContact) is mandatory for Hot Work operations.');
-    const digits = fwContact.replace(/\D/g, '');
-    if (digits.length < 10) throw new Error(`Fire watch contact phone is incomplete (${digits.length}/10 digits). 10 digits required.`);
-    if (digits.length > 15) throw new Error(`Fire watch contact phone exceeds maximum length (${digits.length} digits). Max 15 digits allowed.`);
+    if (fwContact && fwContact !== '0') {
+      const digits = fwContact.replace(/\D/g, '');
+      if (digits.length < 10) throw new Error(`Fire watch contact phone is incomplete (${digits.length}/10 digits). 10 digits required.`);
+      if (digits.length > 15) throw new Error(`Fire watch contact phone exceeds maximum length (${digits.length} digits). Max 15 digits allowed.`);
+    }
   }
   if (types.includes('CONF') || types.includes('CSE')) {
     const sb = payload.StandByName || value('SBNM') || value('STBY');
     if (!sb) throw new Error('Standby person name (StandByName) is mandatory for Confined Space Entry.');
     const sbContact = (payload.StandByContact || value('SBCT') || '').trim();
-    if (!sbContact || sbContact === '0') throw new Error('Standby person contact phone (StandByContact) is mandatory for Confined Space Entry.');
-    const digits = sbContact.replace(/\D/g, '');
-    if (digits.length < 10) throw new Error(`Standby person contact phone is incomplete (${digits.length}/10 digits). 10 digits required.`);
-    if (digits.length > 15) throw new Error(`Standby person contact phone exceeds maximum length (${digits.length} digits). Max 15 digits allowed.`);
+    if (sbContact && sbContact !== '0') {
+      const digits = sbContact.replace(/\D/g, '');
+      if (digits.length < 10) throw new Error(`Standby person contact phone is incomplete (${digits.length}/10 digits). 10 digits required.`);
+      if (digits.length > 15) throw new Error(`Standby person contact phone exceeds maximum length (${digits.length} digits). Max 15 digits allowed.`);
+    }
     const rescue = payload.RiggingPlanRescuePlan || value('RESC');
     if (!rescue) throw new Error('Rescue plan reference (RiggingPlanRescuePlan) is mandatory for Confined Space Entry.');
   }
