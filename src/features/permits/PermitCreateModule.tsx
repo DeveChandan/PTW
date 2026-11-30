@@ -22,11 +22,20 @@ import { sitePermitApi } from '../../core/api/modules/sitePermit.api';
 
 import { preparePermitCreate } from '../../core/api/modules/permitCreate.validation';
 import { initialPermitStatus, type Requirement } from '../../core/ptw/prerequisites';
+import {
+  DEFAULT_PLANT_CODE,
+  DEFAULT_PLANT_CODES,
+  buildPlantSelectOptions,
+  formatPlantLabel,
+} from '../../core/ptw/plants';
 import { SiteProcedureStep, ProcedureGuidance } from './SiteProcedureStep';
 import {
   emptySitePlan,
   PERMIT_CATEGORIES,
   sitePlanRows,
+  selectedTypes,
+  fieldsFor,
+  preparationsFor,
   toNatwCode,
   toEquipCode,
   fromNatwCode,
@@ -37,10 +46,15 @@ import {
   PREPARATIONS,
   SECTION_D_FIELD_CODES,
   isSectionDField,
+  GFL_SITE_SHIFTS,
+  normalizeSapShiftCode,
+  findGflShiftByCode,
+  resolveShiftCodeForValidFromTime,
+  type GflShiftKey,
   type PlanCheck
 } from '../../core/ptw/siteProcedure';
 import { PermitWorkSelectionStep } from './PermitWorkSelectionStep';
-import { WorkSelection, referenceId, toPermitReferenceFields } from '../../core/api/modules/permitWorkLookup.api';
+import { WorkSelection, referenceId, toPermitReferenceFields, isNotificationHeaderTextMode } from '../../core/api/modules/permitWorkLookup.api';
 import { configApi, checklistApi, isolationApi, attachmentApi, toSapChecklistPermitType, toSapPermitType, FALLBACK_CONFIG_DATA, FALLBACK_CHECKLISTS } from '../../core/api';
 import { SapConfigRecord } from '../../core/types/config.types';
 import { SapChecklistItem, ChecklistAnswer, ChecklistAnswerType } from '../../core/types/checklist.types';
@@ -148,23 +162,9 @@ export function isSubPlantRequiredForExecutionTarget(params: {
   return true;
 }
 
-export const DEFAULT_PLANT_CODES = ['1001', '1002'] as const;
-export const DEFAULT_PLANT_CODE = '1002';
+export { DEFAULT_PLANT_CODES, DEFAULT_PLANT_CODE, buildPlantSelectOptions };
 export const BLANK_PERMIT_AUFNR = 'BLANK PERMIT';
 export const BLANK_PERMIT_COMMENT = 'Blank Permit (No SAP Order / Notification Ref)';
-
-/**
- * Builds code-only plant select options ensuring 1001 & 1002 are always available
- * while preserving any additional plant code returned by SAP PM references.
- */
-export function buildPlantSelectOptions(currentWerks?: string): string[] {
-  const trimmed = (currentWerks || '').trim();
-  const base: string[] = [...DEFAULT_PLANT_CODES];
-  if (trimmed && !base.includes(trimmed)) {
-    base.push(trimmed);
-  }
-  return base;
-}
 
 /**
  * Default prerequisites for blank permits (no SAP PM Order / Notification):
@@ -244,6 +244,49 @@ export interface PermitTemplateItem {
   additionalTypes?: string[];
   isBuiltin?: boolean;
   isBackendTemplate?: boolean;
+}
+
+/**
+ * Sanitizes a Section D / procedure plan field value so SAP's metadata label (`ValueText`)
+ * is never treated as user input when `Remarks` is empty or previously polluted.
+ */
+function sanitizePlanFieldValue(fieldCode: string, rawValue: unknown, valueText?: string): string {
+  const val = typeof rawValue === 'string' ? rawValue.trim() : '';
+  if (!val) return '';
+  const field = PLAN_FIELDS.find((f) => f.code === fieldCode);
+  const upperVal = val.toUpperCase();
+  if (field && upperVal === field.label.toUpperCase()) return '';
+  if (valueText && upperVal === valueText.trim().toUpperCase()) return '';
+  return val;
+}
+
+function sanitizeSitePlanFieldsMap(fields: Record<string, string> | undefined): Record<string, string> {
+  if (!fields) return {};
+  const cleaned: Record<string, string> = {};
+  Object.entries(fields).forEach(([code, value]) => {
+    const isKnownPlanField = PLAN_FIELDS.some((f) => f.code === code);
+    cleaned[code] = isKnownPlanField ? sanitizePlanFieldValue(code, value) : (value || '');
+  });
+  return cleaned;
+}
+
+const SYSTEM_SAFETY_ITEM_CODES = new Set([
+  'DOCV', 'TYPE', 'NATR', 'TOOL', 'NOTE', 'FWAT', 'STBY', 'GREQ',
+  ...PLAN_FIELDS.map((f) => f.code),
+  ...PREPARATIONS.map((p) => p.code)
+]);
+
+/**
+ * Only user-defined custom safety inspection checks (Category GEN, non-system codes)
+ * belong in Step 5 Custom Safety Inspection Checks (_Safety).
+ */
+export function isCustomSafetyChecklistItem(item: Partial<SafetyRecord>): boolean {
+  const code = (item.ItemCode || '').trim().toUpperCase();
+  const category = (item.Category || '').trim().toUpperCase();
+  if (!code || code.startsWith('Q')) return false;
+  if (category === 'PTW') return false;
+  if (SYSTEM_SAFETY_ITEM_CODES.has(code)) return false;
+  return true;
 }
 
 /**
@@ -355,34 +398,41 @@ export function extractTemplateFromPermit(permit: PermitDeepInsertResponse | Per
   const safetyChecks: Record<string, PlanCheck> = {};
   const safetyChecklist: SafetyRecord[] = [];
 
-  const knownPlanCodes = new Set(['DOCV', 'TYPE', 'NATR', 'TOOL']);
-  PLAN_FIELDS.forEach(f => knownPlanCodes.add(f.code));
-  PREPARATIONS.forEach(p => knownPlanCodes.add(p.code));
+  const knownPlanCodes = SYSTEM_SAFETY_ITEM_CODES;
 
   rawSafety.forEach((item, idx) => {
     const code = (item.ItemCode || '').trim();
+    const rawResp = (item.Response || '').trim().toUpperCase();
+    const normalizedResp: PlanCheck['response'] =
+      rawResp === 'YES' || rawResp === 'NO' || rawResp === 'NA' ? rawResp : '';
     if (PREPARATIONS.some(p => p.code === code)) {
       safetyChecks[code] = {
-        response: (item.Response || 'NO') as any,
+        response: normalizedResp,
         remarks: item.Remarks || ''
       };
       return;
     }
-    if (PLAN_FIELDS.some(f => f.code === code)) {
+    const planField = PLAN_FIELDS.find(f => f.code === code);
+    if (planField) {
       // Section D fields (JSA, shift, responsibilities) must remain blank on template use
       if (!isSectionDField(code)) {
-        safetySitePlanFields[code] = (item.Remarks || item.ValueText || '').trim();
+        // Never fall back to item.ValueText (SAP stores the field label there, not user input)
+        const candidate = (item.Remarks || ('reference' in planField ? item.ReferenceNo : '') || '').trim();
+        const cleaned = sanitizePlanFieldValue(code, candidate, item.ValueText);
+        if (cleaned) {
+          safetySitePlanFields[code] = cleaned;
+        }
       }
       return;
     }
-    if (knownPlanCodes.has(code)) return;
+    if (knownPlanCodes.has(code.toUpperCase()) || !isCustomSafetyChecklistItem(item)) return;
 
     safetyChecklist.push({
       PermitNo: '',
       ItemNo: String(safetyChecklist.length + 1),
       Category: item.Category || 'GEN',
       ItemCode: code || `S${String(idx + 1).padStart(2, '0')}`,
-      Response: item.Response || 'NO',
+      Response: normalizedResp,
       ValueText: item.ValueText || item.Remarks || '',
       ValueNum: item.ValueNum || 0,
       Unit: item.Unit || '',
@@ -811,6 +861,28 @@ export function getValidationTarget(
     };
   }
 
+  if (m.includes('DRAW') || m.includes('Isolation drawing')) {
+    return {
+      tab: 'procedure',
+      stepNumber: 3,
+      stepName: 'Step 3: Client Procedure',
+      fieldId: 'procedure-field-DRAW',
+      fieldLabel: 'Isolation Drawing Reference (Max 30 chars)',
+      advice: 'Enter an isolation drawing reference of at most 30 characters in Section D.'
+    };
+  }
+
+  if (m.includes('RADP') || m.includes('radiation permit reference')) {
+    return {
+      tab: 'procedure',
+      stepNumber: 3,
+      stepName: 'Step 3: Client Procedure',
+      fieldId: 'procedure-field-RADP',
+      fieldLabel: 'Supporting Radiation Permit Reference (Max 30 chars)',
+      advice: 'Enter a supporting radiation permit reference of at most 30 characters in Section D.'
+    };
+  }
+
   if (m.includes('JSA1') || m.includes('Signed JSA')) {
     return {
       tab: 'procedure',
@@ -818,7 +890,18 @@ export function getValidationTarget(
       stepName: 'Step 3: Client Procedure',
       fieldId: 'procedure-field-JSA1',
       fieldLabel: 'Signed JSA Document Reference',
-      advice: 'Enter the signed Job Safety Analysis document reference in Section D.'
+      advice: 'Enter the signed Job Safety Analysis document reference in Section D (max 30 characters).'
+    };
+  }
+
+  if (m.includes('ReferenceNo')) {
+    return {
+      tab: 'procedure',
+      stepNumber: 3,
+      stepName: 'Step 3: Client Procedure',
+      fieldId: 'procedure-field-JSA1',
+      fieldLabel: 'Document / Plan Reference (ReferenceNo, Max 30 chars)',
+      advice: 'Reference fields in Section D (JSA1, RESC, DRAW, RIGP, RADP) cannot exceed 30 characters in SAP.'
     };
   }
 
@@ -946,6 +1029,17 @@ export function getValidationTarget(
   }
 
   // 7. PPE & Safety
+  if (m.includes('custom safety check') || m.includes('field-custom-safety-checks')) {
+    return {
+      tab: 'ppe',
+      stepNumber: 5,
+      stepName: 'Step 5: PPE & Safety',
+      fieldId: 'field-custom-safety-checks',
+      fieldLabel: 'Custom Safety Inspection Checks (_Safety)',
+      advice: 'Select YES, NO, or NA for every custom safety inspection check in Step 5.'
+    };
+  }
+
   if (m.includes('ppe') || m.includes('PPE') || m.includes('protective') || m.includes('_PPE')) {
     return {
       tab: 'ppe',
@@ -1015,8 +1109,10 @@ export function getValidationTarget(
   };
 }
 
+export type ShiftPresetKey = 'DAY' | 'EVENING' | 'NIGHT' | GflShiftKey;
+
 export interface ShiftValidityPreset {
-  shiftType: 'DAY' | 'EVENING' | 'NIGHT';
+  shiftType: ShiftPresetKey;
   shiftCode: string;
   validFromD: string;
   validFromT: string;
@@ -1043,10 +1139,107 @@ export const getNextDateStr = (dateStr: string): string => {
   return `${nextY}-${nextM}-${nextD}`;
 };
 
+export interface WorkCategorySelectionState {
+  primaryType: string;
+  additionalTypes: string[];
+}
+
+export const COLD_WORK_PRIMARY_BLOCK_MSG =
+  'Cold Work cannot be Primary alongside Risk work. Unselect Cold Work first, or select Risk work as Primary first and then add Cold Work as Combined.';
+
+/**
+ * Checks whether Cold Work is set as Primary while any non-Cold Risk category is also active.
+ */
+export function hasColdPrimaryWithRiskConflict(
+  primaryType: string,
+  additionalTypes: string[] = []
+): boolean {
+  const normalizedPrimary = toSapPermitType(primaryType) || primaryType;
+  if (normalizedPrimary !== 'COLD') return false;
+  return (additionalTypes || []).some((c) => {
+    const normalized = toSapPermitType(c) || c;
+    return Boolean(normalized) && normalized !== 'COLD';
+  });
+}
+
+/**
+ * Resolves work category toggles so the first selected category automatically becomes Primary (Seq #1),
+ * subsequent selections become Combined additional categories, and unchecking Primary promotes the
+ * next combined category (or clears Primary when none remain).
+ * Blocks adding Risk categories under Cold Work Primary and prevents auto-promoting Cold Work ahead of Risk categories.
+ */
+export function resolveCategoryToggle(
+  current: WorkCategorySelectionState,
+  rawCode: string
+): { next: WorkCategorySelectionState; openedChecklistFor?: string; blockedReason?: string } {
+  const sapCode = toSapPermitType(rawCode) || rawCode;
+  const currentPrimarySap = toSapPermitType(current.primaryType) || current.primaryType;
+  const normalizedAdditional = (current.additionalTypes || []).map((c) => toSapPermitType(c) || c);
+
+  if (!currentPrimarySap) {
+    return {
+      next: {
+        primaryType: sapCode,
+        additionalTypes: normalizedAdditional.filter((c) => c !== sapCode),
+      },
+      openedChecklistFor: sapCode,
+    };
+  }
+
+  if (sapCode === currentPrimarySap || rawCode === currentPrimarySap) {
+    const remaining = normalizedAdditional.filter((c) => c !== sapCode);
+    // Never promote Cold Work to Primary if any Risk category remains selected.
+    const nextPrimary = remaining.find((c) => c !== 'COLD') || remaining[0] || '';
+    const restAdditional = nextPrimary ? remaining.filter((c) => c !== nextPrimary) : [];
+    return {
+      next: {
+        primaryType: nextPrimary,
+        additionalTypes: restAdditional,
+      },
+    };
+  }
+
+  const isAlreadyAdditional = normalizedAdditional.includes(sapCode);
+  if (!isAlreadyAdditional && currentPrimarySap === 'COLD' && sapCode !== 'COLD') {
+    return {
+      next: {
+        primaryType: currentPrimarySap,
+        additionalTypes: normalizedAdditional,
+      },
+      blockedReason: COLD_WORK_PRIMARY_BLOCK_MSG,
+    };
+  }
+
+  const nextAdditional = isAlreadyAdditional
+    ? normalizedAdditional.filter((c) => c !== sapCode)
+    : [...normalizedAdditional, sapCode];
+
+  return {
+    next: {
+      primaryType: currentPrimarySap,
+      additionalTypes: nextAdditional,
+    },
+    openedChecklistFor: isAlreadyAdditional ? undefined : sapCode,
+  };
+}
+
 export function computeShiftValidityPreset(
-  shiftType: 'DAY' | 'EVENING' | 'NIGHT',
+  shiftType: ShiftPresetKey,
   targetDate: string
 ): ShiftValidityPreset {
+  const gflShift = GFL_SITE_SHIFTS.find((s) => s.key === shiftType);
+  if (gflShift) {
+    const endDate = gflShift.crossesMidnight ? getNextDateStr(targetDate) : targetDate;
+    return {
+      shiftType: gflShift.key,
+      shiftCode: gflShift.sapCode,
+      validFromD: targetDate,
+      validFromT: gflShift.validFromT,
+      validToD: endDate,
+      validToT: gflShift.initialValidToT,
+      plannedShiftEnd: `${endDate}T${gflShift.shiftEndT.slice(0, 5)}`,
+    };
+  }
   if (shiftType === 'DAY') {
     return {
       shiftType: 'DAY',
@@ -1207,6 +1400,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [qmnum, setQmnum] = useState<string>('');
   const [auart, setAuart] = useState<string>('');
   const [ktext, setKtext] = useState<string>('');
+  const [qmtxt, setQmtxt] = useState<string>('');
   const [personResp, setPersonResp] = useState<string>(user?.id || '');
   const [plannerGroup, setPlannerGroup] = useState<string>('');
   const [pmBasicStartD, setPmBasicStartD] = useState<string>('');
@@ -1235,7 +1429,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [supvPhone, setSupvPhone] = useState<string>('');
   const [supvPhoneTouched, setSupvPhoneTouched] = useState<boolean>(false);
   const [safetyOfficer, setSafetyOfficer] = useState<string>('');
-  const [shift, setShift] = useState<string>('GENERAL');
+  const [shift, setShift] = useState<string>('G');
   const [personsQty, setPersonsQty] = useState<number>(0);
 
   // Validity Period (without seconds in user interaction)
@@ -1264,7 +1458,12 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     if (revisionPermit.Aufnr) setAufnr(revisionPermit.Aufnr);
     if (revisionPermit.Qmnum) setQmnum(revisionPermit.Qmnum);
     if (revisionPermit.Auart) setAuart(revisionPermit.Auart);
-    if (revisionPermit.Ktext || (revisionPermit as any).KTEXT) setKtext(revisionPermit.Ktext || (revisionPermit as any).KTEXT);
+    if (revisionPermit.Ktext || (revisionPermit as any).KTEXT) setKtext((revisionPermit.Ktext || (revisionPermit as any).KTEXT || '').slice(0, 40));
+    if (revisionPermit.Qmtxt || (revisionPermit as any).QMTXT) {
+      setQmtxt((revisionPermit.Qmtxt || (revisionPermit as any).QMTXT || '').slice(0, 40));
+    } else if (!revisionPermit.Aufnr && revisionPermit.Qmnum && revisionPermit.JobDesc) {
+      setQmtxt(revisionPermit.JobDesc.slice(0, 40));
+    }
     if (revisionPermit.PersonResp) setPersonResp(revisionPermit.PersonResp);
     if (revisionPermit.PlannerGroup) setPlannerGroup(revisionPermit.PlannerGroup);
     if (revisionPermit.Equnr) setEqunr(revisionPermit.Equnr);
@@ -1336,17 +1535,20 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       setHazards(revisionPermit._HazardControl);
     }
 
-    if (extracted.safetyChecklist.length > 0) {
-      setSafetyChecklist(extracted.safetyChecklist);
+    const customChecks = extracted.safetyChecklist.filter(isCustomSafetyChecklistItem);
+    if (customChecks.length > 0) {
+      setSafetyChecklist(customChecks);
+    } else {
+      setSafetyChecklist([]);
     }
 
     setSitePlan(prev => {
-      const cleanFields: Record<string, string> = {
+      const cleanFields: Record<string, string> = sanitizeSitePlanFieldsMap({
         ...prev.fields,
         ...(extracted.otherNature ? { OTHER_NATURE: extracted.otherNature } : {}),
         ...(extracted.otherTools ? { OTHER_TOOLS: extracted.otherTools } : {}),
         ...extracted.safetySitePlanFields
-      };
+      });
       // Section D fields (JSA, shift, responsibilities) must remain blank on template use
       SECTION_D_FIELD_CODES.forEach(code => {
         cleanFields[code] = '';
@@ -1357,13 +1559,13 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         nature: extracted.nature.length > 0 ? extracted.nature : prev.nature,
         tools: extracted.tools.length > 0 ? extracted.tools : prev.tools,
         fields: cleanFields,
-        checks: {
-          ...prev.checks,
-          ...extracted.safetyChecks
-        }
+        checks: extracted.safetyChecks
       };
     });
 
+    setCategoryAnswers({});
+    setActiveChecklistPermitType('');
+    setIsChecklistModalOpen(false);
     setActiveTab('general');
   }, [revisionPermit]);
 
@@ -1395,8 +1597,12 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       return;
     }
     const [d, t] = val.split('T');
+    const normalizedT = t ? (t.length === 5 ? `${t}:00` : t) : '';
     setValidFromD(d || '');
-    setValidFromT(t ? (t.length === 5 ? `${t}:00` : t) : '');
+    setValidFromT(normalizedT);
+    if (normalizedT) {
+      setShift((prev) => resolveShiftCodeForValidFromTime(normalizedT, prev));
+    }
   };
 
   const handleValidToDateTimeChange = (val: string) => {
@@ -1424,6 +1630,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
     setValidFromD(dateStr);
     setValidFromT(timeStr);
+    setShift((prev) => resolveShiftCodeForValidFromTime(timeStr, prev));
 
     // If validTo is not set, also default it to now + 8 hours (standard permit validity)
     if (!validToD || !validToT) {
@@ -1495,7 +1702,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const handleShiftStartSelect = (selection: string) => {
     if (!selection) return;
     const isTomorrow = selection.startsWith('TMRW_');
-    const shiftType = selection.replace('TMRW_', '').replace('TODAY_', '') as 'DAY' | 'EVENING' | 'NIGHT';
+    const shiftType = selection.replace('TMRW_', '').replace('TODAY_', '') as ShiftPresetKey;
     const targetDate = getOffsetDateString(isTomorrow ? 1 : 0);
     const preset = computeShiftValidityPreset(shiftType, targetDate);
 
@@ -1512,7 +1719,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   };
 
   // Helper preset: Apply full shift validity window (Start, Expiry, Shift)
-  const handleApplyShiftPreset = (shiftType: 'DAY' | 'EVENING' | 'NIGHT', targetDay: 'TODAY' | 'TOMORROW' = presetTargetDay) => {
+  const handleApplyShiftPreset = (shiftType: ShiftPresetKey, targetDay: 'TODAY' | 'TOMORROW' = presetTargetDay) => {
     const isTomorrow = targetDay === 'TOMORROW';
     const targetDate = getOffsetDateString(isTomorrow ? 1 : 0);
     const preset = computeShiftValidityPreset(shiftType, targetDate);
@@ -1524,8 +1731,18 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setShift(preset.shiftCode);
   };
 
-  // Helper preset: Snap Expiry to shift boundary (17:30 / 23:00 / 09:00)
-  const handleSetShiftEnd = (explicitShift?: 'DAY' | 'EVENING' | 'NIGHT') => {
+  // Helper: Bidirectional sync when user selects Shift in Section 2.4
+  const handleSection24ShiftChange = (rawCode: string) => {
+    const matched = findGflShiftByCode(rawCode);
+    if (matched) {
+      handleApplyShiftPreset(matched.key, presetTargetDay);
+      return;
+    }
+    setShift(normalizeSapShiftCode(rawCode));
+  };
+
+  // Helper preset: Snap Expiry to shift boundary (G 17:30, A 15:00, B 23:00, C 07:00, Morning 20:00, Evening 08:00)
+  const handleSetShiftEnd = (explicitShift?: ShiftPresetKey) => {
     let baseTime: Date;
     if (validFromD && validFromT) {
       baseTime = new Date(`${validFromD}T${validFromT.slice(0, 5)}`);
@@ -1535,23 +1752,32 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     const mins = baseTime.getHours() * 60 + baseTime.getMinutes();
     const baseDateStr = validFromD || new Date().toISOString().slice(0, 10);
 
+    const gflMatch = explicitShift ? GFL_SITE_SHIFTS.find((s) => s.key === explicitShift) : undefined;
+    if (gflMatch) {
+      const endDate = gflMatch.crossesMidnight ? getNextDateStr(baseDateStr) : baseDateStr;
+      setValidToD(endDate);
+      setValidToT(gflMatch.initialValidToT);
+      setShift(gflMatch.sapCode);
+      return;
+    }
+
     const shiftType =
       explicitShift ||
       (mins >= 540 && mins < 1050 ? 'DAY' : mins >= 1050 && mins < 1380 ? 'EVENING' : 'NIGHT');
 
     if (shiftType === 'DAY') {
-      // Day shift -> ends at 17:30 same day
+      // G / Day shift -> initial max 17:00 (or shift boundary 17:30)
       setValidToD(baseDateStr);
       setValidToT('17:30:00');
     } else if (shiftType === 'EVENING') {
-      // Evening shift -> ends at 23:00 same day
+      // B / Evening shift -> ends at 23:00 same day
       setValidToD(baseDateStr);
       setValidToT('23:00:00');
     } else {
-      // Night shift -> ends at 09:00 next day
+      // C / Night shift -> ends at 07:00 / 09:00 next day
       const nextDate = getNextDateStr(baseDateStr);
       setValidToD(nextDate);
-      setValidToT('09:00:00');
+      setValidToT('07:00:00');
     }
   };
 
@@ -1601,7 +1827,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   );
 
   const workerPhoneValidation = useMemo(
-    () => validatePhoneNumber(newWorkerPhone, true),
+    () => validatePhoneNumber(newWorkerPhone, false),
     [newWorkerPhone]
   );
 
@@ -1616,7 +1842,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       ppeItems: tmpl.ppeItems || [],
       safetyChecklist: tmpl.safetyChecklist || [],
       hazards: tmpl.hazards || [],
-      safetySitePlanFields: tmpl.safetySitePlanFields || {},
+      safetySitePlanFields: sanitizeSitePlanFieldsMap(tmpl.safetySitePlanFields),
       safetyChecks: tmpl.safetyChecks || {},
       additionalTypes: tmpl.additionalTypes || []
     };
@@ -1713,12 +1939,12 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
     // 1. Nature of Work & 2. Tools & Equipment & Site Plan Fields / Checks
     setSitePlan(prev => {
-      const cleanFields: Record<string, string> = {
+      const cleanFields: Record<string, string> = sanitizeSitePlanFieldsMap({
         ...prev.fields,
         ...(extracted.otherNature ? { OTHER_NATURE: extracted.otherNature } : {}),
         ...(extracted.otherTools ? { OTHER_TOOLS: extracted.otherTools } : {}),
         ...extracted.safetySitePlanFields
-      };
+      });
       // Section D fields (JSA, shift, responsibilities) must remain blank on template use
       SECTION_D_FIELD_CODES.forEach(code => {
         cleanFields[code] = '';
@@ -1729,12 +1955,15 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         nature: extracted.nature.length > 0 ? extracted.nature : prev.nature,
         tools: extracted.tools.length > 0 ? extracted.tools : prev.tools,
         fields: cleanFields,
-        checks: {
-          ...prev.checks,
-          ...extracted.safetyChecks
-        }
+        // Site-specific preparation checklists must remain unassessed on template use
+        checks: {}
       };
     });
+
+    // Clear stale statutory compliance answers when applying a template
+    setCategoryAnswers({});
+    setActiveChecklistPermitType('');
+    setIsChecklistModalOpen(false);
 
     // 3. Authorized Worker & Contractor Crew Ledger
     if (extracted.workers.length > 0) {
@@ -1762,8 +1991,21 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     }
 
     // 5. Custom Safety Inspection Checks (_Safety)
-    if (extracted.safetyChecklist.length > 0) {
-      setSafetyChecklist(extracted.safetyChecklist);
+    const customTemplateChecks = (extracted.safetyChecklist || []).filter(isCustomSafetyChecklistItem);
+    if (customTemplateChecks.length > 0) {
+      setSafetyChecklist(
+        customTemplateChecks.map((item, idx) => ({
+          ...item,
+          ItemNo: String(idx + 1),
+          Response: '',
+          Remarks: '',
+          ResponsibleUser: user?.id || '',
+          VerifiedBy: '',
+          VerifiedAt: null
+        }))
+      );
+    } else {
+      setSafetyChecklist([]);
     }
 
     // 6. Add Hazard Control Measure
@@ -1868,7 +2110,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [shiftOptions, setShiftOptions] = useState<SapConfigRecord[]>(import.meta.env.DEV ? (FALLBACK_CONFIG_DATA.SHIFT || []) : []);
   const [deptOptions, setDeptOptions] = useState<SapConfigRecord[]>(import.meta.env.DEV ? (FALLBACK_CONFIG_DATA.DEPARTMENT || []) : []);
   const [plantOptions, setPlantOptions] = useState<SapConfigRecord[]>(import.meta.env.DEV ? (FALLBACK_CONFIG_DATA.PLANT || []) : []);
-  const [permitTypeOptions, setPermitTypeOptions] = useState<SapConfigRecord[]>([]);
   const [availableIsolations, setAvailableIsolations] = useState<string[]>([]);
   const [ppeCatalog, setPpeCatalog] = useState<SapConfigRecord[]>([]);
   const [workerTypeOptions, setWorkerTypeOptions] = useState<SapConfigRecord[]>([]);
@@ -2130,6 +2371,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     qmnum,
     auart,
     ktext,
+    qmtxt,
     personResp,
     plannerGroup,
     pmBasicStartD,
@@ -2214,6 +2456,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     qmnum,
     auart,
     ktext,
+    qmtxt,
     personResp,
     plannerGroup,
     pmBasicStartD,
@@ -2264,11 +2507,17 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     if (typeof draft.isBlankPermit === 'boolean') setIsBlankPermit(draft.isBlankPermit);
     if (typeof draft.isTemplate === 'boolean') setIsTemplate(draft.isTemplate);
     if (draft.permitType) setPermitType(draft.permitType);
-    if (draft.sitePlan) setSitePlan(draft.sitePlan);
+    if (draft.sitePlan) {
+      setSitePlan({
+        ...draft.sitePlan,
+        fields: sanitizeSitePlanFieldsMap(draft.sitePlan.fields)
+      });
+    }
     if (draft.aufnr !== undefined) setAufnr(draft.aufnr);
     if (draft.qmnum !== undefined) setQmnum(draft.qmnum);
     if (draft.auart) setAuart(draft.auart);
-    if (draft.ktext) setKtext(draft.ktext);
+    if (draft.ktext !== undefined) setKtext(draft.ktext);
+    if (draft.qmtxt !== undefined) setQmtxt(draft.qmtxt);
     if (draft.personResp) setPersonResp(draft.personResp);
     if (draft.plannerGroup) setPlannerGroup(draft.plannerGroup);
     if (draft.pmBasicStartD) setPmBasicStartD(draft.pmBasicStartD);
@@ -2318,7 +2567,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     if (draft.isolationNo) setIsolationNo(draft.isolationNo);
     if (draft.workers) setWorkers(draft.workers);
     if (draft.ppeItems) setPpeItems(draft.ppeItems);
-    if (draft.safetyChecklist) setSafetyChecklist(draft.safetyChecklist.filter((p: SafetyRecord) => !p.ItemCode?.startsWith('Q')));
+    if (draft.safetyChecklist) setSafetyChecklist(draft.safetyChecklist.filter(isCustomSafetyChecklistItem));
     if (draft.hazards) setHazards(draft.hazards);
     if (draft.isolations) setIsolations(draft.isolations);
     if (draft.categoryAnswers) setCategoryAnswers(draft.categoryAnswers);
@@ -2550,6 +2799,21 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
   const handleSelectPermitType = async (rawCode: string) => {
     const sapCode = toSapPermitType(rawCode) || rawCode;
+    const currentPrimarySap = toSapPermitType(permitType) || permitType;
+    const normalizedAdditional = (sitePlan.additionalTypes || []).map((c) => toSapPermitType(c) || c);
+    const otherActiveNonCold = [currentPrimarySap, ...normalizedAdditional].some(
+      (c) => Boolean(c) && c !== sapCode && c !== 'COLD'
+    );
+
+    if (
+      (sapCode === 'COLD' && otherActiveNonCold) ||
+      (currentPrimarySap === 'COLD' && sapCode !== 'COLD')
+    ) {
+      toast.warning(COLD_WORK_PRIMARY_BLOCK_MSG, { title: 'Cold Work Hierarchy' });
+      setNotificationBanner({ type: 'error', message: COLD_WORK_PRIMARY_BLOCK_MSG });
+      return;
+    }
+
     setPermitType(sapCode);
     // If newly selected primary was in additionalTypes, remove it from additionalTypes
     setSitePlan((prev) => ({
@@ -2563,31 +2827,28 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   };
 
   const handleToggleAdditionalType = (rawCode: string) => {
-    const sapCode = toSapPermitType(rawCode) || rawCode;
-    const currentPrimarySap = toSapPermitType(permitType) || permitType;
-    // Cannot add primary as additional
-    if (sapCode === currentPrimarySap || rawCode === currentPrimarySap) {
+    const { next, openedChecklistFor, blockedReason } = resolveCategoryToggle(
+      {
+        primaryType: permitType,
+        additionalTypes: sitePlan.additionalTypes || [],
+      },
+      rawCode
+    );
+
+    if (blockedReason) {
+      toast.warning(blockedReason, { title: 'Cold Work Hierarchy' });
+      setNotificationBanner({ type: 'error', message: blockedReason });
       return;
     }
-    const current = sitePlan.additionalTypes || [];
-    const isAlready = current.some((c) => {
-      const cSap = toSapPermitType(c) || c;
-      return c === sapCode || c === rawCode || cSap === sapCode;
-    });
-    const next = isAlready
-      ? current.filter((c) => {
-          const cSap = toSapPermitType(c) || c;
-          return c !== sapCode && c !== rawCode && cSap !== sapCode;
-        })
-      : [...current.filter((c) => (toSapPermitType(c) || c) !== sapCode), sapCode];
 
+    setPermitType(next.primaryType);
     setSitePlan((prev) => ({
       ...prev,
-      additionalTypes: next
+      additionalTypes: next.additionalTypes,
     }));
 
-    if (!isAlready) {
-      void handleOpenChecklistForCategory(sapCode);
+    if (openedChecklistFor) {
+      void handleOpenChecklistForCategory(openedChecklistFor);
     }
   };
 
@@ -2631,14 +2892,15 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     configApi.fetchShiftConfig().then((data) => {
       setShiftOptions(data);
       if (data.length > 0) {
-        setShift((prev) => (prev === 'GENERAL' || !prev ? data[0].Config_Code : prev));
+        const hasG = data.some((d) => normalizeSapShiftCode(d.Config_Code) === 'G');
+        const defaultCode = hasG ? 'G' : normalizeSapShiftCode(data[0].Config_Code);
+        setShift((prev) => (prev === 'GENERAL' || !prev ? defaultCode : normalizeSapShiftCode(prev)));
       }
     });
     configApi.fetchPpeConfig().then(setPpeCatalog);
     configApi.fetchWorkerTypeConfig().then(setWorkerTypeOptions);
     configApi.fetchDepartmentConfig().then(setDeptOptions);
     configApi.fetchPlantConfig().then(setPlantOptions);
-    configApi.fetchPermitTypeConfig().then(setPermitTypeOptions);
     isolationApi.list().then((list) => {
       setAvailableIsolations(list.map((i) => i.IsolationNo));
     }).catch(reason => {
@@ -2685,6 +2947,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setValidFromD(''); setValidFromT(''); setValidToD(''); setValidToT('');
     setWorkCenterDesc('');
     setKtext('');
+    setQmtxt('');
   };
 
   // The first step owns reference selection; clear absent fields to avoid stale order linkage.
@@ -2708,7 +2971,8 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setAufnr(ref.Aufnr || '');
     setQmnum(ref.Qmnum || '');
     setAuart(ref.Auart || '');
-    setKtext(ref.Ktext || (selection.reference.ReferenceSource === 'ORDER' ? (selection.reference.JobDescription || '') : ''));
+    setKtext((ref.Ktext || (selection.reference.ReferenceSource === 'ORDER' ? (selection.reference.JobDescription || '') : '')).slice(0, 40));
+    setQmtxt((ref.Qmtxt || (selection.reference.ReferenceSource === 'NOTIFICATION' ? (selection.reference.JobDescription || '') : '')).slice(0, 40));
     setJobDesc(ref.JobDesc || jobDesc);
     setEqunr(ref.Equnr || '');
     setTplnr(ref.Tplnr || '');
@@ -2739,7 +3003,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   // Start a standalone permit without SAP Notification, Maintenance Order, or Shutdown reference
   const handleStartBlankPermit = () => {
     const switchingFromOtherWork = Boolean(previousWorkKey.current && previousWorkKey.current !== 'BLANK');
-    if (switchingFromOtherWork) {
+    if (switchingFromOtherWork || !isBlankPermit) {
       resetPreparationForNewContext();
     }
     if (switchingFromOtherWork || !isBlankPermit) {
@@ -2773,6 +3037,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     }
     setAuart('');
     setKtext('');
+    setQmtxt('');
     setPersonResp(user?.id || '');
     setCreatorComment((prev) =>
       !switchingFromOtherWork && isBlankPermit && prev.trim() ? prev : BLANK_PERMIT_COMMENT
@@ -2864,6 +3129,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           targetTab: 'general'
         };
       }
+      if (hasColdPrimaryWithRiskConflict(permitType, sitePlan.additionalTypes || [])) {
+        return {
+          valid: false,
+          message: COLD_WORK_PRIMARY_BLOCK_MSG,
+          fieldId: 'field-permit-type',
+          targetTab: 'general'
+        };
+      }
       if (!werks.trim()) {
         return {
           valid: false,
@@ -2927,6 +3200,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           return {
             valid: false,
             message: 'The permit validity period has already ended.',
+            fieldId: 'field-valid-to-datetime',
+            targetTab: 'general'
+          };
+        }
+        if (endMs - startMs > 8 * 3600000) {
+          return {
+            valid: false,
+            message: 'GFL SOP 3.8.1: Initial permit validity cannot exceed 8 hours from start time. Extend later via Shift Renewal.',
             fieldId: 'field-valid-to-datetime',
             targetTab: 'general'
           };
@@ -3135,6 +3416,44 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           };
         }
       }
+
+      const procedureTypes = selectedTypes(permitType, sitePlan);
+
+      // 6. SAP _Safety.ReferenceNo max length (30 chars) for reference fields in Section D
+      for (const field of fieldsFor(procedureTypes)) {
+        if ('reference' in field) {
+          const refVal = (sitePlan.fields[field.code] || '').trim();
+          if (refVal.length > 30) {
+            return {
+              valid: false,
+              message: `${field.label} (${field.code}) ReferenceNo must be at most 30 characters (${refVal.length}/30).`,
+              fieldId: `procedure-field-${field.code}`,
+              targetTab: 'procedure'
+            };
+          }
+        }
+      }
+
+      // 7. Job & Equipment Preparation Checklist (Section E) must be explicitly reviewed (YES, NO, or NA)
+      for (const prep of preparationsFor(procedureTypes)) {
+        const check = sitePlan.checks[prep.code];
+        if (!check || !['YES', 'NO', 'NA'].includes(check.response)) {
+          return {
+            valid: false,
+            message: `Review preparation: ${prep.label}.`,
+            fieldId: `procedure-prep-${prep.code}`,
+            targetTab: 'procedure'
+          };
+        }
+        if (check.response === 'NA' && !check.remarks?.trim()) {
+          return {
+            valid: false,
+            message: `Explain why this preparation is not applicable: ${prep.label}.`,
+            fieldId: `procedure-prep-${prep.code}`,
+            targetTab: 'procedure'
+          };
+        }
+      }
     }
     if (tab === 'ppe') {
       if (newPpeCode.trim() && newPpeDescription.trim()) {
@@ -3211,6 +3530,19 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
             };
           }
         }
+      }
+
+      // Custom safety inspection checks (_Safety) must have an explicit state selected
+      const pendingCustomCheck = safetyChecklist.find(
+        (item) => !['YES', 'NO', 'NA'].includes((item.Response || '').trim().toUpperCase())
+      );
+      if (pendingCustomCheck) {
+        return {
+          valid: false,
+          message: `Select YES, NO, or NA for custom safety check #${pendingCustomCheck.ItemCode} (${pendingCustomCheck.ValueText}) before proceeding.`,
+          fieldId: 'field-custom-safety-checks',
+          targetTab: 'ppe'
+        };
       }
     }
     if (tab === 'hazards') {
@@ -3311,29 +3643,16 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       jumpToField('field-worker-name', 'workers');
       return;
     }
-    if (!newWorkerPhone.trim()) {
-      setWorkerPhoneTouched(true);
-      const msg = 'Worker Phone Number is mandatory. Enter a 10-digit mobile number.';
-      toast.warning(msg, { title: 'Mandatory Field Missing' });
-      setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-worker-phone', 'workers');
-      return;
-    }
-    const workerPhoneCheck = validatePhoneNumber(newWorkerPhone, true);
-    if (!workerPhoneCheck.isValid) {
-      setWorkerPhoneTouched(true);
-      const msg = `Worker Phone: ${workerPhoneCheck.error}`;
-      toast.warning(msg, { title: 'Invalid Phone Number' });
-      setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-worker-phone', 'workers');
-      return;
-    }
-    if (newWorkerType === 'EMP' && !newWorkerEmpId.trim()) {
-      const msg = 'Employee ID is mandatory for company employee workers.';
-      toast.warning(msg, { title: 'Mandatory Field Missing' });
-      setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-worker-id', 'workers');
-      return;
+    if (newWorkerPhone.trim()) {
+      const workerPhoneCheck = validatePhoneNumber(newWorkerPhone, false);
+      if (!workerPhoneCheck.isValid) {
+        setWorkerPhoneTouched(true);
+        const msg = `Worker Phone: ${workerPhoneCheck.error}`;
+        toast.warning(msg, { title: 'Invalid Phone Number' });
+        setNotificationBanner({ type: 'error', message: msg });
+        jumpToField('field-worker-phone', 'workers');
+        return;
+      }
     }
     if (newWorkerType === 'CONT' && !newWorkerContractorName.trim()) {
       const msg = 'Contractor Company Name is mandatory for contractor workers.';
@@ -3422,6 +3741,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     );
   };
 
+  const isNotificationReference = isNotificationHeaderTextMode({
+    referenceSource: workSelection?.reference?.ReferenceSource,
+    selectionSource: workSelection?.source,
+    isBlankPermit,
+    qmnum,
+    aufnr,
+  });
+
   const fullPayload: PermitDeepInsertPayload = useMemo(() => {
     return {
       Permit_No: permitNo,
@@ -3430,10 +3757,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       Aufnr: aufnr.trim(),
       Qmnum: qmnum.trim(),
       Auart: auart.trim(),
-      Qmart: workSelection?.reference.ReferenceSource === 'NOTIFICATION' ? workSelection.reference.OrderNotifType : '',
-      Qmtxt: workSelection?.reference.ReferenceSource === 'NOTIFICATION' ? workSelection.reference.JobDescription : '',
-      Qmdat: workSelection?.reference.ReferenceSource === 'NOTIFICATION' ? workSelection.reference.WorkDate : null,
-      Ktext: (ktext.trim() || (workSelection?.reference.ReferenceSource === 'ORDER' ? (workSelection.reference.JobDescription || '') : (aufnr && aufnr !== BLANK_PERMIT_AUFNR ? jobDesc : ''))).slice(0, 40),
+      Qmart: workSelection?.reference?.ReferenceSource === 'NOTIFICATION' ? workSelection.reference.OrderNotifType : '',
+      Qmtxt: (qmtxt.trim() || (isNotificationReference ? (workSelection?.reference?.JobDescription || '') : '')).slice(0, 40),
+      Qmdat: workSelection?.reference?.ReferenceSource === 'NOTIFICATION' ? workSelection.reference.WorkDate : null,
+      Ktext: (ktext.trim() || (workSelection?.reference?.ReferenceSource === 'ORDER' ? (workSelection.reference.JobDescription || '') : (!isNotificationReference && aufnr && aufnr !== BLANK_PERMIT_AUFNR ? jobDesc : ''))).slice(0, 40),
 
       PersonResp: personResp,
       PlannerGroup: plannerGroup,
@@ -3537,7 +3864,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
       _Worker: workers,
       _PPE: ppeItems,
-      _Safety: [...sitePlanRows(permitType, sitePlan), ...safetyChecklist.filter(s => !s.ItemCode?.startsWith('Q'))],
+      _Safety: [...sitePlanRows(permitType, sitePlan), ...safetyChecklist.filter(isCustomSafetyChecklistItem)],
       _HazardControl: hazards,
       _Isolation: [],
       _WorkType: workTypeRecords,
@@ -3553,6 +3880,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     qmnum,
     auart,
     ktext,
+    qmtxt,
     personResp,
     plannerGroup,
     pmBasicStartD,
@@ -3657,6 +3985,9 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     sitePlan,
     workers,
     ppeItems,
+    safetyChecklist,
+    categoryQuestions,
+    categoryAnswers,
     hazards
   ]);
 
@@ -3773,7 +4104,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
       // Save as user template if flagged as reusable template
       if (isTemplate) {
-        const cleanFieldsForTemplate = { ...(sitePlan.fields || {}) };
+        const cleanFieldsForTemplate = sanitizeSitePlanFieldsMap(sitePlan.fields);
         SECTION_D_FIELD_CODES.forEach(code => {
           delete cleanFieldsForTemplate[code];
         });
@@ -3799,10 +4130,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           otherTools: sitePlan.fields.OTHER_TOOLS || '',
           workers,
           ppeItems,
-          safetyChecklist,
+          safetyChecklist: safetyChecklist.filter(isCustomSafetyChecklistItem),
           hazards,
           safetySitePlanFields: cleanFieldsForTemplate,
-          safetyChecks: sitePlan.checks,
+          safetyChecks: {},
           additionalTypes: sitePlan.additionalTypes,
           isBuiltin: false
         });
@@ -4014,7 +4345,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   );
 
   return (
-    <div className="max-w-[1440px] mx-auto py-2.5 px-3 sm:px-5 lg:px-6 animate-in fade-in duration-300">
+    <div className="w-full max-w-[1680px] mx-auto py-2.5 px-3 sm:px-6 lg:px-8 animate-in fade-in duration-300">
       {/* Unified Executive Navigation Header & Stage Pipeline */}
       <header className="mb-3 bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
         <div className="px-3.5 py-2.5 sm:px-4 flex flex-col md:flex-row md:items-center justify-between gap-2.5 bg-gradient-to-r from-sky-50/80 via-white to-slate-50/90 border-b border-slate-200/70">
@@ -4487,7 +4818,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                 theme="blue"
                 sectionTag="SECTION 2.1"
                 title="Permit Category & Nature of Work"
-                subtitle="Select the primary high-risk work category and any combined additional work types (e.g. hot work inside a confined space). Stored directly in SAP child table _WorkType."
+                subtitle="Click any work category card below — the first category selected becomes Primary (Seq #1), and subsequent selections join as Combined work types."
                 icon="category"
                 badge={
                   permitType ? (
@@ -4506,52 +4837,39 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     </div>
                   ) : (
                     <span className="px-2 py-0.5 rounded-full font-mono text-[10px] font-bold bg-amber-100 text-amber-800">
-                      Primary Category Required *
+                      Select Category Below *
                     </span>
                   )
                 }
               >
                 <div className="space-y-3">
-                  {/* Space-Optimized Primary Category Config Bar */}
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 p-2.5 bg-slate-50/90 rounded-xl border border-slate-200/80">
-                    <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <label htmlFor="field-permit-type" className="text-xs font-bold text-slate-800 flex items-center gap-1.5 shrink-0">
-                        <span className="material-symbols-outlined text-[16px] text-[#006398]">tune</span>
-                        <span>Primary Category (SAP Config):</span>
-                        <span className="text-red-500">*</span>
-                      </label>
-                      <div className="w-full sm:w-72">
-                        <select
-                          id="field-permit-type"
-                          value={toSapPermitType(permitType) || permitType}
-                          onChange={(e) => void handleSelectPermitType(e.target.value)}
-                          className="w-full py-1 px-2.5 bg-white border border-slate-300 rounded-lg font-mono text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#006398] shadow-2xs"
-                        >
-                          <option value="" disabled>Select primary category from SAP config dropdown...</option>
-                          {(permitTypeOptions.length > 0
-                            ? permitTypeOptions
-                            : [
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'COLD', Config_Desc: 'COLD WORK' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'CSE', Config_Desc: 'CONFINED SPACE ENTRY' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'EXCV', Config_Desc: 'EXCAVATION' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'HOT', Config_Desc: 'HOT WORK' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'HYD_PNEU', Config_Desc: 'HYDRAULIC & PNEUMATIC SYSTEM' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'LBRK', Config_Desc: 'LINE BREAK' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'RAD', Config_Desc: 'RADIOGRAPHY' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'RIG', Config_Desc: 'RIGGING' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'W@H', Config_Desc: 'WORK AT HEIGHT' },
-                              { Config_Type: 'PERMIT_TYPE', Config_Code: 'ELEC', Config_Desc: 'ELECTRICAL' },
-                            ]
-                          ).map((item) => (
-                            <option key={item.Config_Code} value={item.Config_Code}>
-                              {item.Config_Desc} ({item.Config_Code})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {permitType && (
-                        <span className="px-2 py-0.5 rounded font-mono text-[11px] font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/20 shrink-0">
-                          Code: <strong>{toSapPermitType(permitType)}</strong>
+                  {/* Selection Status Strip (First selected category automatically becomes Primary) */}
+                  <div
+                    id="field-permit-type"
+                    tabIndex={-1}
+                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border outline-none ${
+                      permitType
+                        ? 'bg-slate-50/90 border-slate-200/80'
+                        : 'bg-amber-50/60 border-amber-200/90'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 flex-wrap min-w-0 text-xs">
+                      <span className={`material-symbols-outlined text-[16px] ${permitType ? 'text-[#006398]' : 'text-amber-600'}`}>
+                        {permitType ? 'verified' : 'touch_app'}
+                      </span>
+                      {permitType ? (
+                        <span className="font-semibold text-slate-800">
+                          Primary Category (Seq #1):{' '}
+                          <strong className="text-[#006398]">
+                            {PERMIT_CATEGORIES.find((c) => c.code === permitType || c.sapCode === permitType)?.label || permitType}
+                          </strong>{' '}
+                          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/20">
+                            {toSapPermitType(permitType) || permitType}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-amber-900">
+                          Select any work category below — your first selection automatically becomes <strong>Primary (Seq #1)</strong>.
                         </span>
                       )}
                     </div>
@@ -4572,24 +4890,48 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                   {/* High-Density Space-Optimized 11 Category Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 font-mono">
                     {PERMIT_CATEGORIES.map((t) => {
+                      const primarySap = toSapPermitType(permitType) || permitType;
                       const isPrimary = permitType === t.code || permitType === t.sapCode;
                       const isAdditional = (sitePlan.additionalTypes || []).includes(t.code) || (sitePlan.additionalTypes || []).includes(t.sapCode);
                       const isActive = isPrimary || isAdditional;
+                      const isColdPrimary = primarySap === 'COLD';
+                      const isColdCard = t.sapCode === 'COLD';
+                      const isBlockedUnderColdPrimary = isColdPrimary && !isColdCard && !isActive;
+                      const hasActiveRiskCategory =
+                        (Boolean(primarySap) && primarySap !== 'COLD') ||
+                        (sitePlan.additionalTypes || []).some((c) => {
+                          const normalized = toSapPermitType(c) || c;
+                          return Boolean(normalized) && normalized !== 'COLD';
+                        });
+                      const isColdPrimaryDisabled = isColdCard && !isPrimary && hasActiveRiskCategory;
                       const progress = checklistProgressMap[t.sapCode];
 
                       return (
                         <div
                           key={t.code}
-                          className={`group relative p-2.5 rounded-xl border transition-all duration-150 flex flex-col justify-between ${
+                          role="button"
+                          tabIndex={0}
+                          aria-disabled={isBlockedUnderColdPrimary || undefined}
+                          title={isBlockedUnderColdPrimary ? COLD_WORK_PRIMARY_BLOCK_MSG : undefined}
+                          onClick={() => handleToggleAdditionalType(t.sapCode)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleToggleAdditionalType(t.sapCode);
+                            }
+                          }}
+                          className={`group relative p-2.5 rounded-xl border transition-all duration-150 flex flex-col justify-between select-none ${
                             isPrimary
-                              ? 'bg-gradient-to-br from-sky-50/95 via-sky-50/60 to-white border-[#006398] ring-2 ring-[#006398]/30 shadow-xs text-slate-800'
+                              ? 'bg-gradient-to-br from-sky-50/95 via-sky-50/60 to-white border-[#006398] ring-2 ring-[#006398]/30 shadow-xs text-slate-800 cursor-pointer'
                               : isAdditional
-                              ? 'bg-gradient-to-br from-sky-50/50 via-white to-slate-50 border-sky-400 shadow-2xs text-slate-700'
-                              : 'bg-white border-slate-200/90 hover:border-slate-300 hover:bg-slate-50/70 text-slate-600'
+                              ? 'bg-gradient-to-br from-sky-50/50 via-white to-slate-50 border-sky-400 shadow-2xs text-slate-700 cursor-pointer'
+                              : isBlockedUnderColdPrimary
+                              ? 'bg-slate-50/80 border-slate-200/80 text-slate-400 opacity-55 cursor-not-allowed'
+                              : 'bg-white border-slate-200/90 hover:border-[#006398]/50 hover:bg-slate-50/70 text-slate-600 cursor-pointer'
                           }`}
                         >
                           <div>
-                            {/* Card Top: Icon + Label + Code + Primary/Additional Badge */}
+                            {/* Card Top: Icon + Label + Code + Primary/Additional Toggle */}
                             <div className="flex items-start justify-between gap-1.5 min-w-0">
                               <div className="flex items-center gap-2 min-w-0">
                                 <div
@@ -4613,29 +4955,65 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                                 </div>
                               </div>
 
-                              {/* Primary / Additional Action Pill */}
-                              <div className="shrink-0">
+                              {/* Primary / Combined Checkbox Pill */}
+                              <div className="shrink-0 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                                 {isPrimary ? (
-                                  <span
-                                    className="px-1.5 py-0.5 rounded font-mono text-[9px] font-bold bg-[#006398] text-white flex items-center gap-0.5 shadow-2xs"
-                                    title="Primary Category (SeqNo 1 in SAP _WorkType)"
+                                  <label
+                                    className="px-1.5 py-0.5 rounded font-mono text-[9px] font-bold bg-[#006398] text-white flex items-center gap-1 shadow-2xs cursor-pointer hover:bg-[#004e78]"
+                                    title="Primary Category (SeqNo 1) — click to unselect"
                                   >
+                                    <input
+                                      type="checkbox"
+                                      checked
+                                      onChange={() => handleToggleAdditionalType(t.sapCode)}
+                                      className="sr-only"
+                                    />
                                     <span className="material-symbols-outlined text-[10px]">star</span>
                                     <span>PRIMARY</span>
-                                  </span>
+                                    <span className="text-[10px] opacity-80">×</span>
+                                  </label>
                                 ) : (
                                   <label
-                                    className="flex items-center gap-1 text-[10px] font-mono cursor-pointer select-none px-1 py-0.5 rounded hover:bg-slate-100 transition-colors"
-                                    title={isAdditional ? 'Remove from combined categories' : 'Add as combined work category (_WorkType)'}
+                                    className={`flex items-center gap-1 text-[10px] font-mono select-none px-1 py-0.5 rounded transition-colors ${
+                                      isBlockedUnderColdPrimary
+                                        ? 'cursor-not-allowed'
+                                        : 'cursor-pointer hover:bg-slate-100'
+                                    }`}
+                                    title={
+                                      isBlockedUnderColdPrimary
+                                        ? COLD_WORK_PRIMARY_BLOCK_MSG
+                                        : !permitType
+                                        ? `Select ${t.label} as Primary category`
+                                        : isAdditional
+                                        ? 'Remove from combined categories'
+                                        : 'Add as combined work category'
+                                    }
                                   >
                                     <input
                                       type="checkbox"
                                       checked={isAdditional}
+                                      disabled={isBlockedUnderColdPrimary}
                                       onChange={() => handleToggleAdditionalType(t.sapCode)}
-                                      className="w-3.5 h-3.5 rounded text-[#006398] focus:ring-[#006398] border-slate-300 cursor-pointer"
+                                      className={`w-3.5 h-3.5 rounded text-[#006398] focus:ring-[#006398] border-slate-300 ${
+                                        isBlockedUnderColdPrimary ? 'cursor-not-allowed' : 'cursor-pointer'
+                                      }`}
                                     />
-                                    <span className={`font-bold text-[9px] ${isAdditional ? 'text-[#006398]' : 'text-slate-400'}`}>
-                                      {isAdditional ? 'COMBINED' : '+ Add'}
+                                    <span
+                                      className={`font-bold text-[9px] ${
+                                        isAdditional
+                                          ? 'text-[#006398]'
+                                          : isBlockedUnderColdPrimary
+                                          ? 'text-amber-700/80'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {isAdditional
+                                        ? 'COMBINED'
+                                        : isBlockedUnderColdPrimary
+                                        ? 'Blocked'
+                                        : permitType
+                                        ? '+ Add'
+                                        : 'Select'}
                                     </span>
                                   </label>
                                 )}
@@ -4643,22 +5021,43 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                             </div>
                           </div>
 
-                          {/* Card Bottom: Set Primary & Checklist Pill */}
+                          {/* Card Bottom: Make Primary & Checklist Pill */}
                           <div className="mt-2 pt-1.5 border-t border-slate-100/90 flex items-center justify-between gap-1 text-[10px]">
-                            {!isPrimary ? (
-                              <button
-                                type="button"
-                                onClick={() => void handleSelectPermitType(t.sapCode)}
-                                className="font-mono text-[10px] text-slate-400 hover:text-[#006398] transition-colors flex items-center gap-0.5 truncate cursor-pointer"
-                                title={`Set ${t.label} as the Primary Category`}
-                              >
-                                <span className="material-symbols-outlined text-[12px]">radio_button_unchecked</span>
-                                <span className="truncate">Set Primary</span>
-                              </button>
-                            ) : (
+                            {isPrimary ? (
                               <span className="font-mono text-[10px] text-[#006398] font-bold flex items-center gap-0.5">
                                 <span className="material-symbols-outlined text-[12px] text-[#006398]">verified</span>
                                 <span>Seq #1</span>
+                              </span>
+                            ) : isBlockedUnderColdPrimary ? (
+                              <span
+                                className="font-mono text-[9px] text-amber-700/80 truncate"
+                                title={COLD_WORK_PRIMARY_BLOCK_MSG}
+                              >
+                                Blocked (Cold Primary)
+                              </span>
+                            ) : isColdPrimaryDisabled ? (
+                              <span
+                                className="font-mono text-[9px] text-slate-400 truncate"
+                                title={COLD_WORK_PRIMARY_BLOCK_MSG}
+                              >
+                                Combined only
+                              </span>
+                            ) : permitType ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleSelectPermitType(t.sapCode);
+                                }}
+                                className="font-mono text-[10px] text-slate-400 hover:text-[#006398] transition-colors flex items-center gap-0.5 truncate cursor-pointer"
+                                title={`Promote ${t.label} to Primary Category (Seq #1)`}
+                              >
+                                <span className="material-symbols-outlined text-[12px]">radio_button_unchecked</span>
+                                <span className="truncate">Make Primary</span>
+                              </button>
+                            ) : (
+                              <span className="font-mono text-[9px] text-slate-400 truncate">
+                                First pick = Primary
                               </span>
                             )}
 
@@ -4666,7 +5065,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                             {isActive && progress && progress.total > 0 ? (
                               <button
                                 type="button"
-                                onClick={() => void handleOpenChecklistForCategory(t.sapCode)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleOpenChecklistForCategory(t.sapCode);
+                                }}
                                 className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold flex items-center gap-0.5 transition-all shrink-0 cursor-pointer ${
                                   progress.answered === progress.total
                                     ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200 border border-emerald-300'
@@ -4686,7 +5088,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
                           {/* Scope Input for OTHER category if active */}
                           {((t.sapCode as string) === 'OTHER' || (t.code as string) === 'OTHER') && isActive && (
-                            <div className="mt-1.5 pt-1.5 border-t border-sky-200/80">
+                            <div className="mt-1.5 pt-1.5 border-t border-sky-200/80" onClick={(e) => e.stopPropagation()}>
                               <input
                                 type="text"
                                 value={sitePlan.fields?.OTHR || ''}
@@ -4848,20 +5250,24 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     <label className="ptw-label flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
                         <span className="material-symbols-outlined text-[15px] text-[#006398]">notes</span>
-                        <span>Maintenance Order Text (KTEXT)</span>
+                        <span>{isNotificationReference ? 'Notification Text (QMTXT)' : 'Maintenance Order Text (KTEXT)'}</span>
                       </span>
                       <span className="text-[10px] text-slate-400 font-mono">
-                        {ktext.length}/40 {isBlankPermit ? '(Optional)' : '• Stored in Permit Header'}
+                        {(isNotificationReference ? qmtxt : ktext).length}/40 {isBlankPermit ? '(Optional)' : '• Stored in Permit Header'}
                       </span>
                     </label>
                     <input
-                      id="field-ktext"
+                      id={isNotificationReference ? 'field-qmtxt' : 'field-ktext'}
                       type="text"
                       maxLength={40}
-                      value={ktext}
+                      value={isNotificationReference ? qmtxt : ktext}
                       readOnly={!isBlankPermit && Boolean(workSelection)}
-                      onChange={(e) => setKtext(e.target.value)}
-                      placeholder={isBlankPermit ? 'Enter maintenance order short text (KTEXT)...' : 'Maintenance order description from SAP (KTEXT)'}
+                      onChange={(e) => (isNotificationReference ? setQmtxt(e.target.value) : setKtext(e.target.value))}
+                      placeholder={
+                        isNotificationReference
+                          ? (isBlankPermit ? 'Enter notification short text (QMTXT)...' : 'Notification description from SAP (QMTXT)')
+                          : (isBlankPermit ? 'Enter maintenance order short text (KTEXT)...' : 'Maintenance order description from SAP (KTEXT)')
+                      }
                       className={`ptw-input font-mono ${
                         !isBlankPermit && Boolean(workSelection)
                           ? 'bg-slate-50 text-slate-700 cursor-not-allowed'
@@ -4894,7 +5300,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                       >
                         {buildPlantSelectOptions(werks).map((code) => (
                           <option key={code} value={code}>
-                            {code}
+                            {formatPlantLabel(code)}
                           </option>
                         ))}
                       </select>
@@ -5042,29 +5448,62 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
                     {/* Shift (3 cols) */}
                     <div className="md:col-span-3">
-                      <label className="ptw-label">
-                        Shift <span className="text-red-500">*</span>
+                      <label className="ptw-label flex items-center justify-between gap-1">
+                        <span>
+                          Shift <span className="text-red-500">*</span>
+                        </span>
+                        <span
+                          className="text-[9px] font-mono font-semibold text-[#006398] bg-sky-50 border border-sky-200 px-1.5 py-0.2 rounded"
+                          title="Bidirectionally synced with Section 2.5 Validity Window & Shift Presets"
+                        >
+                          {validFromT && validToT
+                            ? `Synced: ${validFromT.slice(0, 5)}–${validToT.slice(0, 5)}`
+                            : 'Synced w/ Sec 2.5'}
+                        </span>
                       </label>
                       <select
-                        value={shift}
-                        onChange={(e) => setShift(e.target.value)}
+                        value={normalizeSapShiftCode(shift)}
+                        onChange={(e) => handleSection24ShiftChange(e.target.value)}
                         className="ptw-select font-mono"
                       >
-                        {(shiftOptions.length > 0
-                          ? shiftOptions
-                          : [
-                            { Config_Code: 'A', Config_Desc: 'SHIFT A' },
-                            { Config_Code: 'B', Config_Desc: 'SHIFT B' },
-                            { Config_Code: 'C', Config_Desc: 'SHIFT C' },
-                            { Config_Code: 'EXTENDED DAY', Config_Desc: 'EXTENDED DAY' },
-                            { Config_Code: 'EXTENDED NIGHT', Config_Desc: 'EXTENDED NIGHT' },
-                            { Config_Code: 'G', Config_Desc: 'SHIFT GENERAL' },
-                          ]
-                        ).map((s) => (
-                          <option key={s.Config_Code} value={s.Config_Code}>
-                            {s.Config_Code} — {s.Config_Desc}
-                          </option>
-                        ))}
+                        {(() => {
+                          const rawList =
+                            shiftOptions.length > 0
+                              ? shiftOptions
+                              : [
+                                  { Config_Code: 'G', Config_Desc: 'G SHIFT (09:00-17:30)' },
+                                  { Config_Code: 'A', Config_Desc: 'SHIFT A (07:00-15:00)' },
+                                  { Config_Code: 'B', Config_Desc: 'SHIFT B (15:00-23:00)' },
+                                  { Config_Code: 'C', Config_Desc: 'SHIFT C (23:00-07:00)' },
+                                  { Config_Code: 'MORNING', Config_Desc: 'MORNING SHIFT (08:00-20:00)' },
+                                  { Config_Code: 'EVENING', Config_Desc: 'EVENING SHIFT (20:00-08:00)' },
+                                ];
+                          const optionMap = new Map<string, string>();
+                          for (const s of rawList) {
+                            const code = normalizeSapShiftCode(s.Config_Code);
+                            if (!optionMap.has(code)) {
+                              const gflDef = findGflShiftByCode(code);
+                              optionMap.set(
+                                code,
+                                gflDef ? `${gflDef.label} (${gflDef.windowLabel})` : s.Config_Desc || code
+                              );
+                            }
+                          }
+                          for (const def of GFL_SITE_SHIFTS) {
+                            if (!optionMap.has(def.sapCode)) {
+                              optionMap.set(def.sapCode, `${def.label} (${def.windowLabel})`);
+                            }
+                          }
+                          const normalizedCurrent = normalizeSapShiftCode(shift);
+                          if (normalizedCurrent && !optionMap.has(normalizedCurrent)) {
+                            optionMap.set(normalizedCurrent, normalizedCurrent);
+                          }
+                          return Array.from(optionMap.entries()).map(([code, desc]) => (
+                            <option key={code} value={code}>
+                              {code} — {desc}
+                            </option>
+                          ));
+                        })()}
                       </select>
                     </div>
                   </div>
@@ -5291,80 +5730,51 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     </div>
                   </div>
 
-                  {/* 3 Shift Cards styled to match Dahej Complex Shift Specifications */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {/* Day Shift */}
-                    <button
-                      type="button"
-                      onClick={() => handleApplyShiftPreset('DAY')}
-                      className={`p-2 rounded-lg border text-left transition flex flex-col justify-between group hover:shadow-sm ${
-                        validFromT?.startsWith('09:00') && (validToT?.startsWith('17:00') || validToT?.startsWith('17:30'))
-                          ? 'bg-amber-100/90 border-amber-300 ring-2 ring-amber-400/30'
-                          : 'bg-white border-slate-200 hover:border-amber-300 hover:bg-amber-50/50'
-                      }`}
-                      title={`Apply Day Shift (${presetTargetDay === 'TOMORROW' ? 'Tomorrow' : 'Today'} 09:00 to 17:00)`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[11px] text-amber-950 flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[14px] text-amber-600">wb_sunny</span>
-                          <span>9:00 Hrs to 17:30 Hrs</span>
-                        </span>
-                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-200/80 text-amber-900">8h Max</span>
-                      </div>
-                      <div className="flex items-center justify-between mt-1 text-[10px] text-slate-500">
-                        <span className="font-semibold text-slate-700 group-hover:text-amber-900">Day / General Shift</span>
-                        <span className="text-amber-700 font-mono text-[9px]">09:00 → 17:00</span>
-                      </div>
-                    </button>
-
-                    {/* Evening Shift */}
-                    <button
-                      type="button"
-                      onClick={() => handleApplyShiftPreset('EVENING')}
-                      className={`p-2 rounded-lg border text-left transition flex flex-col justify-between group hover:shadow-sm ${
-                        validFromT?.startsWith('17:30') && validToT?.startsWith('23:00')
-                          ? 'bg-indigo-100/90 border-indigo-300 ring-2 ring-indigo-400/30'
-                          : 'bg-white border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50'
-                      }`}
-                      title={`Apply Evening Shift (${presetTargetDay === 'TOMORROW' ? 'Tomorrow' : 'Today'} 17:30 to 23:00)`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[11px] text-indigo-950 flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[14px] text-indigo-600">flare</span>
-                          <span>17:30 Hrs to 23:00 Hrs</span>
-                        </span>
-                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-indigo-200/80 text-indigo-900">5.5h</span>
-                      </div>
-                      <div className="flex items-center justify-between mt-1 text-[10px] text-slate-500">
-                        <span className="font-semibold text-slate-700 group-hover:text-indigo-900">Evening Shift</span>
-                        <span className="text-indigo-700 font-mono text-[9px]">17:30 → 23:00</span>
-                      </div>
-                    </button>
-
-                    {/* Night Shift */}
-                    <button
-                      type="button"
-                      onClick={() => handleApplyShiftPreset('NIGHT')}
-                      className={`p-2 rounded-lg border text-left transition flex flex-col justify-between group hover:shadow-sm ${
-                        validFromT?.startsWith('23:00') && (validToT?.startsWith('07:00') || validToT?.startsWith('09:00'))
-                          ? 'bg-purple-100/90 border-purple-300 ring-2 ring-purple-400/30'
-                          : 'bg-white border-slate-200 hover:border-purple-300 hover:bg-purple-50/50'
-                      }`}
-                      title={`Apply Night Shift (${presetTargetDay === 'TOMORROW' ? 'Tomorrow' : 'Tonight'} 23:00 to 07:00 next day)`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[11px] text-purple-950 flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[14px] text-purple-600">bedtime</span>
-                          <span>23:00 Hrs to 09:00 Hrs</span>
-                        </span>
-                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-purple-200/80 text-purple-900">8h Max</span>
-                      </div>
-                      <div className="flex items-center justify-between mt-1 text-[10px] text-slate-500">
-                        <span className="font-semibold text-slate-700 group-hover:text-purple-900">Night Shift</span>
-                        <span className="text-purple-700 font-mono text-[9px]">23:00 → 07:00</span>
-                      </div>
-                    </button>
+                  {/* 6 GFL Shift Cards (G, A, B, C, Morning 12h, Evening 12h) × Today / Tomorrow */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                    {GFL_SITE_SHIFTS.map((sDef) => {
+                      const normalizedActiveShift = normalizeSapShiftCode(shift);
+                      const isSelected =
+                        normalizedActiveShift === sDef.sapCode ||
+                        (Boolean(validFromT?.startsWith(sDef.validFromT.slice(0, 5))) &&
+                          Boolean(validToT?.startsWith(sDef.initialValidToT.slice(0, 5))));
+                      return (
+                        <button
+                          key={sDef.key}
+                          type="button"
+                          onClick={() => handleApplyShiftPreset(sDef.key)}
+                          className={`p-2 rounded-lg border text-left transition flex flex-col justify-between group hover:shadow-sm cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#006398]/10 border-[#006398] ring-2 ring-[#006398]/25'
+                              : 'bg-white border-slate-200 hover:border-[#006398]/50 hover:bg-sky-50/40'
+                          }`}
+                          title={`Apply ${sDef.label} (${presetTargetDay === 'TOMORROW' ? 'Tomorrow' : 'Today'} ${sDef.validFromT.slice(0, 5)} to ${sDef.initialValidToT.slice(0, 5)}${sDef.crossesMidnight ? ' next day' : ''})`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-[11px] text-slate-900 truncate">
+                              {sDef.shortLabel}
+                            </span>
+                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                              {sDef.key === 'MORNING' ? '12h' : sDef.key === 'EVENING_EXT' ? '12h' : '8h'}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-mono text-[10px] font-semibold text-[#006398]">
+                            {sDef.windowLabel}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between text-[9px] text-slate-500 font-mono">
+                            <span>Initial end:</span>
+                            <span className="font-bold text-slate-700">
+                              {sDef.initialValidToT.slice(0, 5)}
+                              {sDef.requiresRenewalForFullShift ? ' (8h cap)' : ''}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
+                  <p className="mt-2 text-[10px] text-slate-500 leading-relaxed">
+                    <strong>SOP 3.8 &amp; 3.8.1:</strong> Initial permit validity is capped at <strong>08 Hrs.</strong> from issue time or shift end (whichever is earlier). G-shift (&gt;17:40) and A-shift (&lt;15:45) extend with B-shift sign-off; Cold/Height extend up to <strong>7 days</strong> (daily JSA) and High-Risk up to <strong>24 hrs</strong> (shift-wise).
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 font-sans text-xs">
@@ -5406,12 +5816,18 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                           title="Select shift start preset"
                         >
                           <option value="" disabled>Shift Start...</option>
-                          <option value="TMRW_DAY">☀️ Tomorrow Day (09:00)</option>
-                          <option value="TODAY_DAY">☀️ Today Day (09:00)</option>
-                          <option value="TMRW_EVENING">🌅 Tomorrow Eve (17:30)</option>
-                          <option value="TODAY_EVENING">🌅 Today Eve (17:30)</option>
-                          <option value="TMRW_NIGHT">🌙 Tomorrow Night (23:00)</option>
-                          <option value="TODAY_NIGHT">🌙 Tonight Night (23:00)</option>
+                          <option value="TODAY_G">Today · G Shift (09:00)</option>
+                          <option value="TODAY_A">Today · A Shift (07:00)</option>
+                          <option value="TODAY_B">Today · B Shift (15:00)</option>
+                          <option value="TODAY_C">Today · C Shift (23:00)</option>
+                          <option value="TODAY_MORNING">Today · Morning 12h (08:00)</option>
+                          <option value="TODAY_EVENING_EXT">Today · Evening 12h (20:00)</option>
+                          <option value="TMRW_G">Tomorrow · G Shift (09:00)</option>
+                          <option value="TMRW_A">Tomorrow · A Shift (07:00)</option>
+                          <option value="TMRW_B">Tomorrow · B Shift (15:00)</option>
+                          <option value="TMRW_C">Tomorrow · C Shift (23:00)</option>
+                          <option value="TMRW_MORNING">Tomorrow · Morning 12h (08:00)</option>
+                          <option value="TMRW_EVENING_EXT">Tomorrow · Evening 12h (20:00)</option>
                         </select>
                       </div>
                     </div>
@@ -5460,18 +5876,19 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                           aria-label="Shift expiry boundary selection"
                           value=""
                           onChange={(e) => {
-                            if (e.target.value === 'DAY') handleSetShiftEnd('DAY');
-                            else if (e.target.value === 'EVENING') handleSetShiftEnd('EVENING');
-                            else if (e.target.value === 'NIGHT') handleSetShiftEnd('NIGHT');
+                            if (e.target.value) handleSetShiftEnd(e.target.value as ShiftPresetKey);
                             e.target.value = '';
                           }}
                           className="text-[10px] font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5 text-slate-600 hover:border-slate-300 focus:outline-hidden cursor-pointer"
-                          title="Select specific shift end boundary"
+                          title="Select specific shift end boundary (8h max initial validity)"
                         >
                           <option value="" disabled>End...</option>
-                          <option value="DAY">☀️ Day End (17:30)</option>
-                          <option value="EVENING">🌅 Eve End (23:00)</option>
-                          <option value="NIGHT">🌙 Night End (09:00)</option>
+                          <option value="G">G Shift End (17:00 cap / 17:30)</option>
+                          <option value="A">A Shift End (15:00)</option>
+                          <option value="B">B Shift End (23:00)</option>
+                          <option value="C">C Shift End (07:00 +1d)</option>
+                          <option value="MORNING">Morning 12h Cap (16:00 / 20:00)</option>
+                          <option value="EVENING_EXT">Evening 12h Cap (04:00 / 08:00)</option>
                         </select>
                       </div>
                     </div>
@@ -5789,9 +6206,13 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-bold text-slate-800">{worker.WorkerName}</td>
-                          <td className="py-2.5 px-3 font-mono text-slate-600">{worker.PhoneNo}</td>
+                          <td className="py-2.5 px-3 font-mono text-slate-600">{worker.PhoneNo || '—'}</td>
                           <td className="py-2.5 px-3 font-mono text-slate-600">
-                            {worker.WorkerTypeCode === 'EMP' ? worker.EmpId : `${worker.ContractorName} (${worker.ContractorId})`}
+                            {worker.WorkerTypeCode === 'EMP'
+                              ? (worker.EmpId || '—')
+                              : worker.ContractorId
+                              ? `${worker.ContractorName} (${worker.ContractorId})`
+                              : (worker.ContractorName || '—')}
                           </td>
                           <td className="py-2.5 px-3 font-mono text-slate-600">{worker.Shift}</td>
                           <td className="py-2.5 px-3 text-right">
@@ -5855,21 +6276,21 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="block text-slate-600 font-semibold text-xs">
-                           Phone Number <span className="text-red-500 font-bold">*</span>
+                          Phone Number <span className="text-slate-400 font-normal">(Optional)</span>
                         </label>
                         <span
-                          className={`text-[9px] font-mono px-1 py-0.2 rounded border transition-colors ${workerPhoneValidation.isValid
+                          className={`text-[9px] font-mono px-1 py-0.2 rounded border transition-colors ${newWorkerPhone.trim().length > 0 && workerPhoneValidation.isValid
                               ? 'bg-emerald-50 text-emerald-700 border-emerald-300 font-bold'
                               : newWorkerPhone.trim().length > 0
                                 ? 'bg-amber-50 text-amber-800 border-amber-300 font-medium'
                                 : 'bg-slate-100 text-slate-500 border-slate-200'
                             }`}
                         >
-                          {workerPhoneValidation.isValid
+                          {newWorkerPhone.trim().length > 0 && workerPhoneValidation.isValid
                             ? '✓ 10 digits'
                             : newWorkerPhone.trim()
                               ? `${workerPhoneValidation.digitCount}/10`
-                              : '10 digits'}
+                              : 'Optional'}
                         </span>
                       </div>
                       <input
@@ -5882,15 +6303,15 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                           setNewWorkerPhone(sanitized);
                         }}
                         onBlur={() => setWorkerPhoneTouched(true)}
-                        placeholder="9876543210"
-                        className={`w-full px-2.5 py-1.5 bg-white border rounded-lg font-mono text-xs transition-colors ${workerPhoneTouched && !workerPhoneValidation.isValid
+                        placeholder="9876543210 (optional)"
+                        className={`w-full px-2.5 py-1.5 bg-white border rounded-lg font-mono text-xs transition-colors ${workerPhoneTouched && newWorkerPhone.trim().length > 0 && !workerPhoneValidation.isValid
                             ? 'border-rose-400 bg-rose-50/20'
-                            : workerPhoneValidation.isValid
+                            : newWorkerPhone.trim().length > 0 && workerPhoneValidation.isValid
                               ? 'border-emerald-400'
                               : 'border-slate-300'
                           }`}
                       />
-                      {workerPhoneTouched && !workerPhoneValidation.isValid && workerPhoneValidation.error && (
+                      {workerPhoneTouched && newWorkerPhone.trim().length > 0 && !workerPhoneValidation.isValid && workerPhoneValidation.error && (
                         <p className="mt-0.5 text-[10px] text-rose-600 font-sans">
                           {workerPhoneValidation.error}
                         </p>
@@ -5899,7 +6320,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
                     <div>
                       <label className="block text-slate-600 font-semibold mb-1">
-                        {newWorkerType === 'EMP' ? 'Employee ID' : 'Contractor Co.'} <span className="text-red-500 font-bold">*</span>
+                        {newWorkerType === 'EMP' ? (
+                          <>Employee ID <span className="text-slate-400 font-normal">(Optional)</span></>
+                        ) : (
+                          <>Contractor Co. <span className="text-red-500 font-bold">*</span></>
+                        )}
                       </label>
                       <input
                         id="field-worker-id"
@@ -5910,7 +6335,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                             ? setNewWorkerEmpId(e.target.value)
                             : setNewWorkerContractorName(e.target.value)
                         }
-                        placeholder={newWorkerType === 'EMP' ? 'EMP105' : 'ABC INFRA'}
+                        placeholder={newWorkerType === 'EMP' ? 'EMP105 (optional)' : 'ABC INFRA'}
                         className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs uppercase"
                       />
                     </div>
@@ -6259,7 +6684,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                   </div>
 
                   {/* Custom Safety Inspection Checks (_Safety) */}
-                  <div className="space-y-3">
+                  <div id="field-custom-safety-checks" className="space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-1">
                       <div>
                         <div className="flex items-center gap-1.5">
@@ -6312,7 +6737,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                             className="w-full py-2 px-3 rounded-xl bg-[#006398] hover:bg-[#004f7a] text-white text-xs font-bold font-mono transition-colors flex items-center justify-center gap-1 shadow-2xs"
                             onClick={() => {
                               if (!newSafetyCode.trim() || !newSafetyDescription.trim()) return;
-                              setSafetyChecklist(prev => [...prev, { PermitNo: '', ItemNo: String(prev.length + 1), Category: 'GEN', ItemCode: newSafetyCode.trim(), Response: 'NO', ValueText: newSafetyDescription.trim(), ValueNum: 0, Unit: '', ReferenceNo: '', ResponsibleUser: user?.id || '', VerifiedBy: '', VerifiedAt: null, Remarks: '' }]);
+                              setSafetyChecklist(prev => [...prev, { PermitNo: '', ItemNo: String(prev.length + 1), Category: 'GEN', ItemCode: newSafetyCode.trim(), Response: '', ValueText: newSafetyDescription.trim(), ValueNum: 0, Unit: '', ReferenceNo: '', ResponsibleUser: user?.id || '', VerifiedBy: '', VerifiedAt: null, Remarks: '' }]);
                               setNewSafetyCode('');
                               setNewSafetyDescription('');
                             }}
@@ -6345,6 +6770,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                           </div>
 
                           <div className="flex items-center gap-2 font-mono">
+                            {!['YES', 'NO', 'NA'].includes(item.Response) && (
+                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                Select *
+                              </span>
+                            )}
                             {['YES', 'NO', 'NA'].map((resp) => (
                               <button
                                 key={resp}
@@ -6366,6 +6796,17 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                                 {resp}
                               </button>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSafetyChecklist((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="ml-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title={`Remove check #${item.ItemCode}`}
+                              aria-label={`Remove custom check ${item.ItemCode}`}
+                            >
+                              <span className="material-symbols-outlined text-[16px]">delete</span>
+                            </button>
                           </div>
                         </div>
                       ))

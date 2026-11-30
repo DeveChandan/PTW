@@ -4,11 +4,37 @@ import {
   ALL_APPLICATION_PERMIT_TYPES,
   getPermitTypeMeta,
   formatDurationSeconds,
+  formatDurationMinutes,
+  formatPermitStatusLabel,
+  computeDurationPercentile,
   exportToCSV,
   calculateGranularPermitTat,
 } from './reportConstants';
 import { auditLogApi } from '../../../core/api/modules/auditLog.api';
 import { PermitTypeIcon } from '../../../shared/components/PermitTypeIcon';
+
+function avgValidSeconds(values: number[]): number {
+  const valid = values.filter((v) => typeof v === 'number' && !isNaN(v) && v >= 0);
+  if (valid.length === 0) return -1;
+  return Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
+}
+
+function getSlaChipMeta(
+  sec: number,
+  optimalLimitSec: number,
+  acceptableLimitSec: number
+): { bg: string; text: string; label: string } {
+  if (sec < 0) {
+    return { bg: 'bg-slate-100 border border-slate-200', text: 'text-slate-600', label: '⏳ Sync Pending' };
+  }
+  if (sec <= optimalLimitSec) {
+    return { bg: 'bg-emerald-100 border border-emerald-200', text: 'text-emerald-800', label: '🟢 Within SLA' };
+  }
+  if (sec <= acceptableLimitSec) {
+    return { bg: 'bg-amber-100 border border-amber-200', text: 'text-amber-900', label: '🟡 Watch' };
+  }
+  return { bg: 'bg-rose-100 border border-rose-200', text: 'text-rose-800', label: '🔴 SLA Breach' };
+}
 
 export interface PermitTatAnalyticsProps {
   records: ReportRecord[];
@@ -60,11 +86,66 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPermitNo, setSelectedPermitNo] = useState<string | null>(null);
   const [tableStepView, setTableStepView] = useState<'all' | 'issuance' | 'closing'>('all');
+  const [showDetailedSteps, setShowDetailedSteps] = useState(false);
   const [inspectorStage, setInspectorStage] = useState<'issuance' | 'closing' | 'all'>('issuance');
 
-  // 3. Optimized client-side audit log cache to reduce API calls on permit inspection
+  // 3. Optimized client-side audit log cache + batch enrichment for accurate aggregate TATs
   const [enrichedAuditMap, setEnrichedAuditMap] = useState<Record<string, DetailedPermitTat>>({});
+  const [isBatchSyncing, setIsBatchSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{ done: number; total: number } | null>(null);
   const pendingFetchRef = useRef<Set<string>>(new Set());
+  const autoPrefetchedSetRef = useRef<Set<string>>(new Set());
+
+  const syncAuditBatch = async (targets: ReportRecord[]) => {
+    const queue = targets.filter((r) => {
+      if (!r.permitNo || enrichedAuditMap[r.permitNo]) return false;
+      const rawAudit = (r.rawPermit as any)?._AuditLog;
+      if (Array.isArray(rawAudit) && rawAudit.length > 0) return false;
+      return !pendingFetchRef.current.has(r.permitNo);
+    });
+    if (queue.length === 0) return;
+
+    setIsBatchSyncing(true);
+    setSyncProgress({ done: 0, total: queue.length });
+    const workerCount = Math.min(4, queue.length);
+    let cursor = 0;
+    let completed = 0;
+
+    const runWorker = async () => {
+      while (cursor < queue.length) {
+        const rec = queue[cursor++];
+        const permitNo = rec.permitNo;
+        pendingFetchRef.current.add(permitNo);
+        try {
+          const logs = await auditLogApi.getAuditLogs(permitNo);
+          if (Array.isArray(logs) && logs.length > 0 && rec.rawPermit) {
+            const enrichedPermit = { ...rec.rawPermit, _AuditLog: logs };
+            const newGranular = calculateGranularPermitTat(enrichedPermit as any);
+            setEnrichedAuditMap((prev) => ({ ...prev, [permitNo]: newGranular }));
+          }
+        } catch (err) {
+          console.warn('[PermitTatAnalytics] Batch audit sync failed for:', permitNo, err);
+        } finally {
+          pendingFetchRef.current.delete(permitNo);
+          completed++;
+          setSyncProgress({ done: completed, total: queue.length });
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    setIsBatchSyncing(false);
+  };
+
+  // Auto-prefetch initial batch (up to 15 un-synced permits) on Tab 5 view so KPIs show real SAP timings
+  useEffect(() => {
+    const initialTargets = permitRecords
+      .filter((r) => !enrichedAuditMap[r.permitNo] && !autoPrefetchedSetRef.current.has(r.permitNo))
+      .slice(0, 15);
+    if (initialTargets.length === 0) return;
+    initialTargets.forEach((r) => autoPrefetchedSetRef.current.add(r.permitNo));
+    void syncAuditBatch(initialTargets);
+  }, [permitRecords]);
 
   // Lazy-load audit log for inspected permit if not already loaded or cached
   useEffect(() => {
@@ -102,11 +183,10 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
       });
   }, [selectedPermitNo, permitRecords, enrichedAuditMap]);
 
-  // 4. Compute Per-Permit-Type TAT Aggregates (both Issuance & Closing)
+  // 4. Compute Per-Permit-Type TAT Aggregates strictly over measured values (no 0/negative distortion)
   const permitTypeSummaries = useMemo<PermitTypeTatSummary[]>(() => {
     const map = new Map<string, { items: DetailedPermitTat[] }>();
 
-    // Initialize all application permit types
     ALL_APPLICATION_PERMIT_TYPES.forEach((t) => {
       map.set(t, { items: [] });
     });
@@ -136,73 +216,56 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
           badgeText: meta.badgeText,
           icon: meta.icon,
           count: 0,
-          avgTat1Sec: 0,
-          avgTat2Sec: 0,
-          avgTat3Sec: 0,
-          avgTat4Sec: 0,
-          avgTat5Sec: 0,
-          avgIssuanceSec: 0,
+          avgTat1Sec: -1,
+          avgTat2Sec: -1,
+          avgTat3Sec: -1,
+          avgTat4Sec: -1,
+          avgTat5Sec: -1,
+          avgIssuanceSec: -1,
           issuanceRating: '—',
-          avgTatC1Sec: 0,
-          avgTatC2Sec: 0,
-          avgTatC3Sec: 0,
-          avgTatC4Sec: 0,
-          avgClosingSec: 0,
+          avgTatC1Sec: -1,
+          avgTatC2Sec: -1,
+          avgTatC3Sec: -1,
+          avgTatC4Sec: -1,
+          avgClosingSec: -1,
           closingRating: '—',
-          avgWorkSec: 0,
-          avgTotalCycleSec: 0,
+          avgWorkSec: -1,
+          avgTotalCycleSec: -1,
         });
         return;
       }
 
-      // Issuance sums
-      const sumTat1 = val.items.reduce((acc, curr) => acc + curr.tat1Sec, 0);
-      const sumTat2 = val.items.reduce((acc, curr) => acc + curr.tat2Sec, 0);
-      const sumTat3 = val.items.reduce((acc, curr) => acc + curr.tat3Sec, 0);
-      const sumTat4 = val.items.reduce((acc, curr) => acc + curr.tat4Sec, 0);
-      const sumTat5 = val.items.reduce((acc, curr) => acc + curr.tat5Sec, 0);
-      const sumIssuance = val.items.reduce((acc, curr) => acc + curr.issuanceTatSec, 0);
+      const avgTat1Sec = avgValidSeconds(val.items.map((curr) => curr.tat1Sec));
+      const avgTat2Sec = avgValidSeconds(val.items.map((curr) => curr.tat2Sec));
+      const avgTat3Sec = avgValidSeconds(val.items.map((curr) => curr.tat3Sec));
+      const avgTat4Sec = avgValidSeconds(val.items.map((curr) => curr.tat4Sec));
+      const avgTat5Sec = avgValidSeconds(val.items.map((curr) => curr.tat5Sec));
+      const avgIssuanceSec = avgValidSeconds(val.items.map((curr) => curr.issuanceTatSec));
 
-      // Closing sums (only consider permits with closing initiated or closed)
-      const closedOrClosing = val.items.filter((item) => item.closingTatSec > 0 || ['ACCL', 'AROP', 'CLSD', 'CLOS'].includes(item.status));
-      const closingCount = closedOrClosing.length || count;
-      const sumTatC1 = closedOrClosing.reduce((acc, curr) => acc + curr.tatC1Sec, 0);
-      const sumTatC2 = closedOrClosing.reduce((acc, curr) => acc + curr.tatC2Sec, 0);
-      const sumTatC3 = closedOrClosing.reduce((acc, curr) => acc + curr.tatC3Sec, 0);
-      const sumTatC4 = closedOrClosing.reduce((acc, curr) => acc + curr.tatC4Sec, 0);
-      const sumClosing = closedOrClosing.reduce((acc, curr) => acc + curr.closingTatSec, 0);
+      const avgTatC1Sec = avgValidSeconds(val.items.map((curr) => curr.tatC1Sec));
+      const avgTatC2Sec = avgValidSeconds(val.items.map((curr) => curr.tatC2Sec));
+      const avgTatC3Sec = avgValidSeconds(val.items.map((curr) => curr.tatC3Sec));
+      const avgTatC4Sec = avgValidSeconds(val.items.map((curr) => curr.tatC4Sec));
+      const avgClosingSec = avgValidSeconds(val.items.map((curr) => curr.closingTatSec));
 
-      // Overall sums
-      const sumWork = val.items.reduce((acc, curr) => acc + curr.workTatSec, 0);
-      const sumCycle = val.items.reduce((acc, curr) => acc + curr.totalCycleTatSec, 0);
+      const avgWorkSec = avgValidSeconds(val.items.map((curr) => curr.workTatSec));
+      const avgTotalCycleSec = avgValidSeconds(val.items.map((curr) => curr.totalCycleTatSec));
 
-      const avgTat1Sec = Math.round(sumTat1 / count);
-      const avgTat2Sec = Math.round(sumTat2 / count);
-      const avgTat3Sec = Math.round(sumTat3 / count);
-      const avgTat4Sec = Math.round(sumTat4 / count);
-      const avgTat5Sec = Math.round(sumTat5 / count);
-      const avgIssuanceSec = Math.round(sumIssuance / count);
+      let issuanceRating = '⏳ Sync Pending';
+      if (avgIssuanceSec >= 0) {
+        if (avgIssuanceSec <= 60) issuanceRating = '🟢 Excellent';
+        else if (avgIssuanceSec <= 3600) issuanceRating = '🟢 Optimal';
+        else if (avgIssuanceSec <= 7200) issuanceRating = '🟡 Acceptable';
+        else issuanceRating = '🔴 Overrun';
+      }
 
-      const avgTatC1Sec = Math.round(sumTatC1 / closingCount);
-      const avgTatC2Sec = Math.round(sumTatC2 / closingCount);
-      const avgTatC3Sec = Math.round(sumTatC3 / closingCount);
-      const avgTatC4Sec = Math.round(sumTatC4 / closingCount);
-      const avgClosingSec = Math.round(sumClosing / closingCount);
-
-      const avgWorkSec = Math.round(sumWork / count);
-      const avgTotalCycleSec = Math.round(sumCycle / count);
-
-      let issuanceRating = '🟢 Optimal';
-      if (avgIssuanceSec <= 60) issuanceRating = '🟢 Excellent';
-      else if (avgIssuanceSec <= 3600) issuanceRating = '🟢 Optimal';
-      else if (avgIssuanceSec <= 7200) issuanceRating = '🟡 Acceptable';
-      else issuanceRating = '🔴 Overrun';
-
-      let closingRating = '🟢 Optimal';
-      if (avgClosingSec <= 120) closingRating = '🟢 Excellent';
-      else if (avgClosingSec <= 2700) closingRating = '🟢 Optimal';
-      else if (avgClosingSec <= 3600) closingRating = '🟡 Acceptable';
-      else closingRating = '🔴 Overrun';
+      let closingRating = '—';
+      if (avgClosingSec >= 0) {
+        if (avgClosingSec <= 120) closingRating = '🟢 Excellent';
+        else if (avgClosingSec <= 2700) closingRating = '🟢 Optimal';
+        else if (avgClosingSec <= 3600) closingRating = '🟡 Acceptable';
+        else closingRating = '🔴 Overrun';
+      }
 
       summaries.push({
         type: typeKey,
@@ -233,78 +296,106 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
     return summaries.sort((a, b) => b.count - a.count);
   }, [permitRecords, enrichedAuditMap]);
 
-  // 5. Overall Top KPIs (Issuance + Closing)
+  // 5. Overall Top KPIs (Issuance + Closing + Median/P90 + Measured Coverage)
   const overallMetrics = useMemo(() => {
     if (permitRecords.length === 0) {
       return {
         totalPermits: 0,
-        avgIssuanceSec: 0,
-        avgTat1Sec: 0,
-        avgTat2Tat3Sec: 0,
-        avgTat4Tat5Sec: 0,
+        syncedAuditCount: 0,
+        measuredIssuanceCount: 0,
+        measuredClosingCount: 0,
+        avgIssuanceSec: -1,
+        medianIssuanceSec: -1,
+        p90IssuanceSec: -1,
+        avgTat1Sec: -1,
+        avgTat2Tat3Sec: -1,
+        avgTat4Tat5Sec: -1,
         fastestIssuanceType: '—',
         fastestIssuanceTime: '—',
-
-        avgClosingSec: 0,
-        avgTatC1TatC2Sec: 0,
-        avgTatC3TatC4Sec: 0,
+        avgClosingSec: -1,
+        medianClosingSec: -1,
+        p90ClosingSec: -1,
+        avgTatC1TatC2Sec: -1,
+        avgTatC3TatC4Sec: -1,
         fastestClosingType: '—',
         fastestClosingTime: '—',
       };
     }
 
-    const total = permitRecords.length;
-    let sumIssuance = 0;
-    let sumTat1 = 0;
-    let sumTat2Tat3 = 0;
-    let sumTat4Tat5 = 0;
+    const granularList = permitRecords
+      .map((r) => enrichedAuditMap[r.permitNo] || r.granularTat)
+      .filter((g): g is DetailedPermitTat => Boolean(g));
 
-    let sumClosing = 0;
-    let sumTatC1TatC2 = 0;
-    let sumTatC3TatC4 = 0;
-    let closedCount = 0;
+    const syncedAuditCount = granularList.filter((g) => g.isAuditSynced).length;
+    const issuanceVals = granularList.map((g) => g.issuanceTatSec).filter((v) => v >= 0);
+    const closingVals = granularList.map((g) => g.closingTatSec).filter((v) => v >= 0);
 
-    permitRecords.forEach((r) => {
-      const g = enrichedAuditMap[r.permitNo] || r.granularTat;
-      if (!g) return;
-      sumIssuance += g.issuanceTatSec;
-      sumTat1 += g.tat1Sec;
-      sumTat2Tat3 += g.tat2Sec + g.tat3Sec;
-      sumTat4Tat5 += g.tat4Sec + g.tat5Sec;
+    const avgIssuanceSec = avgValidSeconds(issuanceVals);
+    const avgTat1Sec = avgValidSeconds(granularList.map((g) => g.tat1Sec));
+    const avgTat2Tat3Sec = avgValidSeconds(
+      granularList.map((g) => (g.tat2Sec >= 0 || g.tat3Sec >= 0 ? Math.max(0, g.tat2Sec) + Math.max(0, g.tat3Sec) : -1))
+    );
+    const avgTat4Tat5Sec = avgValidSeconds(
+      granularList.map((g) => (g.tat4Sec >= 0 || g.tat5Sec >= 0 ? Math.max(0, g.tat4Sec) + Math.max(0, g.tat5Sec) : -1))
+    );
 
-      if (g.closingTatSec > 0 || ['ACCL', 'AROP', 'CLSD', 'CLOS'].includes(g.status)) {
-        closedCount++;
-        sumClosing += g.closingTatSec;
-        sumTatC1TatC2 += g.tatC1Sec + g.tatC2Sec;
-        sumTatC3TatC4 += g.tatC3Sec + g.tatC4Sec;
-      }
-    });
+    const avgClosingSec = avgValidSeconds(closingVals);
+    const avgTatC1TatC2Sec = avgValidSeconds(
+      granularList.map((g) => (g.tatC1Sec >= 0 || g.tatC2Sec >= 0 ? Math.max(0, g.tatC1Sec) + Math.max(0, g.tatC2Sec) : -1))
+    );
+    const avgTatC3TatC4Sec = avgValidSeconds(
+      granularList.map((g) => (g.tatC3Sec >= 0 || g.tatC4Sec >= 0 ? Math.max(0, g.tatC3Sec) + Math.max(0, g.tatC4Sec) : -1))
+    );
 
     const activeSummaries = permitTypeSummaries.filter((s) => s.count > 0);
-    const sortedByIssuance = [...activeSummaries].sort((a, b) => a.avgIssuanceSec - b.avgIssuanceSec);
+    const sortedByIssuance = activeSummaries.filter((s) => s.avgIssuanceSec >= 0).sort((a, b) => a.avgIssuanceSec - b.avgIssuanceSec);
     const fastestIssuance = sortedByIssuance[0];
 
-    const sortedByClosing = [...activeSummaries].filter((s) => s.avgClosingSec > 0).sort((a, b) => a.avgClosingSec - b.avgClosingSec);
+    const sortedByClosing = activeSummaries.filter((s) => s.avgClosingSec >= 0).sort((a, b) => a.avgClosingSec - b.avgClosingSec);
     const fastestClosing = sortedByClosing[0];
 
-    const cDivisor = closedCount || total;
-
     return {
-      totalPermits: total,
-      avgIssuanceSec: Math.round(sumIssuance / total),
-      avgTat1Sec: Math.round(sumTat1 / total),
-      avgTat2Tat3Sec: Math.round(sumTat2Tat3 / total),
-      avgTat4Tat5Sec: Math.round(sumTat4Tat5 / total),
+      totalPermits: permitRecords.length,
+      syncedAuditCount,
+      measuredIssuanceCount: issuanceVals.length,
+      measuredClosingCount: closingVals.length,
+      avgIssuanceSec,
+      medianIssuanceSec: computeDurationPercentile(issuanceVals, 50),
+      p90IssuanceSec: computeDurationPercentile(issuanceVals, 90),
+      avgTat1Sec,
+      avgTat2Tat3Sec,
+      avgTat4Tat5Sec,
       fastestIssuanceType: fastestIssuance ? fastestIssuance.label : '—',
       fastestIssuanceTime: fastestIssuance ? formatDurationSeconds(fastestIssuance.avgIssuanceSec, true) : '—',
-
-      avgClosingSec: Math.round(sumClosing / cDivisor),
-      avgTatC1TatC2Sec: Math.round(sumTatC1TatC2 / cDivisor),
-      avgTatC3TatC4Sec: Math.round(sumTatC3TatC4 / cDivisor),
+      avgClosingSec,
+      medianClosingSec: computeDurationPercentile(closingVals, 50),
+      p90ClosingSec: computeDurationPercentile(closingVals, 90),
+      avgTatC1TatC2Sec,
+      avgTatC3TatC4Sec,
       fastestClosingType: fastestClosing ? fastestClosing.label : '—',
       fastestClosingTime: fastestClosing ? formatDurationSeconds(fastestClosing.avgClosingSec, true) : '—',
     };
   }, [permitRecords, permitTypeSummaries, enrichedAuditMap]);
+
+  // Outliers / Slowest Permits & Open Queue Ageing for quick actionability
+  const tatInsights = useMemo(() => {
+    const withGranular = permitRecords.map((r) => ({
+      record: r,
+      granular: enrichedAuditMap[r.permitNo] || r.granularTat,
+    }));
+
+    const slowestIssuance = withGranular
+      .filter((x) => x.granular && x.granular.issuanceTatSec >= 0)
+      .sort((a, b) => (b.granular!.issuanceTatSec) - (a.granular!.issuanceTatSec))
+      .slice(0, 5);
+
+    const liveWaitingQueue = withGranular
+      .filter((x) => x.granular?.isLivePending && (x.granular.pendingAgeMin || 0) > 0)
+      .sort((a, b) => (b.granular!.pendingAgeMin || 0) - (a.granular!.pendingAgeMin || 0))
+      .slice(0, 5);
+
+    return { slowestIssuance, liveWaitingQueue };
+  }, [permitRecords, enrichedAuditMap]);
 
   // 6. Filtered Records for Table and Live Inspector
   const filteredRecords = useMemo(() => {
@@ -440,23 +531,23 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
         // Issuance
         `"${g?.createdTime || '—'}"`,
         `"${g?.gasTestTime || '—'}"`,
-        g?.tat1Sec ?? 0,
+        g && g.tat1Sec >= 0 ? g.tat1Sec : '',
         `"${g?.tat1Formatted || '—'}"`,
         `"${g?.tat1Rating || '—'}"`,
         `"${g?.appr1Time || '—'}"`,
-        g?.tat2Sec ?? 0,
+        g && g.tat2Sec >= 0 ? g.tat2Sec : '',
         `"${g?.tat2Formatted || '—'}"`,
         `"${g?.tat2Rating || '—'}"`,
         `"${g?.appr2Time || '—'}"`,
-        g?.tat3Sec ?? 0,
+        g && g.tat3Sec >= 0 ? g.tat3Sec : '',
         `"${g?.tat3Formatted || '—'}"`,
         `"${g?.tat3Rating || '—'}"`,
         `"${g?.acceptorTime || '—'}"`,
-        g?.tat4Sec ?? 0,
+        g && g.tat4Sec >= 0 ? g.tat4Sec : '',
         `"${g?.tat4Formatted || '—'}"`,
         `"${g?.tat4Rating || '—'}"`,
         `"${g?.areaOpTime || '—'}"`,
-        g?.tat5Sec ?? 0,
+        g && g.tat5Sec >= 0 ? g.tat5Sec : '',
         `"${g?.tat5Formatted || '—'}"`,
         `"${g?.tat5Rating || '—'}"`,
         `"${g?.issuanceTatFormatted || '—'}"`,
@@ -465,19 +556,19 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
         `"${g?.workTatFormatted || '—'}"`,
         // Closing
         `"${g?.workCompleteTime || '—'}"`,
-        g?.tatC1Sec ?? 0,
+        g && g.tatC1Sec >= 0 ? g.tatC1Sec : '',
         `"${g?.tatC1Formatted || '—'}"`,
         `"${g?.tatC1Rating || '—'}"`,
         `"${g?.acceptorClosureTime || '—'}"`,
-        g?.tatC2Sec ?? 0,
+        g && g.tatC2Sec >= 0 ? g.tatC2Sec : '',
         `"${g?.tatC2Formatted || '—'}"`,
         `"${g?.tatC2Rating || '—'}"`,
         `"${g?.areaOpClosureTime || '—'}"`,
-        g?.tatC3Sec ?? 0,
+        g && g.tatC3Sec >= 0 ? g.tatC3Sec : '',
         `"${g?.tatC3Formatted || '—'}"`,
         `"${g?.tatC3Rating || '—'}"`,
         `"${g?.closedTime || '—'}"`,
-        g?.tatC4Sec ?? 0,
+        g && g.tatC4Sec >= 0 ? g.tatC4Sec : '',
         `"${g?.tatC4Formatted || '—'}"`,
         `"${g?.tatC4Rating || '—'}"`,
         `"${g?.closingTatFormatted || '—'}"`,
@@ -504,11 +595,36 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
               </h2>
             </div>
             <p className="mt-1 text-xs sm:text-sm text-slate-500">
-              Sub-minute metrics for both Permit Issuance (TAT 1–5) and Permit Closing (TAT C1–C4) with in-memory caching.
+              Sub-minute turnaround metrics across Permit Issuance (steps 1–5) and Permit Closing (steps C1–C4) from live SAP timestamps.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {/* Measured Coverage & Batch Sync Button */}
+            <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-mono font-bold text-slate-700">
+              <span className={`h-2 w-2 rounded-full ${overallMetrics.syncedAuditCount > 0 ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              <span>Audit Synced: {overallMetrics.syncedAuditCount}/{overallMetrics.totalPermits}</span>
+            </span>
+
+            {overallMetrics.syncedAuditCount < overallMetrics.totalPermits && (
+              <button
+                type="button"
+                disabled={isBatchSyncing}
+                onClick={() => void syncAuditBatch(permitRecords)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#006398] hover:bg-[#004e78] px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition cursor-pointer disabled:opacity-60"
+                title="Fetch live SAP audit logs across remaining permits for full TAT accuracy"
+              >
+                <span className={`material-symbols-outlined text-[16px] ${isBatchSyncing ? 'animate-spin' : ''}`}>
+                  sync
+                </span>
+                <span>
+                  {isBatchSyncing && syncProgress
+                    ? `Syncing ${syncProgress.done}/${syncProgress.total}...`
+                    : 'Sync All Audit Timestamps'}
+                </span>
+              </button>
+            )}
+
             {/* Search Input */}
             <div className="relative">
               <span className="material-symbols-outlined absolute left-3 top-2.5 text-[18px] text-slate-400">
@@ -603,110 +719,216 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
         </div>
       </div>
 
-      {/* 2. Top Summary KPI Cards Strip: Issuance & Closing */}
+      {/* 2. Top Summary KPI Cards Strip: Issuance & Closing (Dynamic SLA Badges + Median P50/P90) */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {/* KPI 1: Avg Issuance TAT */}
-        <div className="rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-sky-50/30 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Avg Issuance TAT</span>
-            <span className="material-symbols-outlined text-[18px] text-[#006398]">speed</span>
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
-            {formatDurationSeconds(overallMetrics.avgIssuanceSec, true)}
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="inline-flex items-center rounded bg-emerald-100 px-1 py-0.2 text-[10px] font-bold text-emerald-800">
-              🟢 Steps 1–5
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-slate-500">Creation → Issuance</p>
-        </div>
+        {(() => {
+          const sla = getSlaChipMeta(overallMetrics.avgIssuanceSec, 3600, 7200);
+          return (
+            <div className="rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-sky-50/30 p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Avg Issuance TAT</span>
+                <span className="material-symbols-outlined text-[18px] text-[#006398]">speed</span>
+              </div>
+              <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
+                {formatDurationSeconds(overallMetrics.avgIssuanceSec, false)}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-bold ${sla.bg} ${sla.text}`}>
+                  {sla.label}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500 font-mono">
+                P50: {formatDurationSeconds(overallMetrics.medianIssuanceSec, false)} · P90: {formatDurationSeconds(overallMetrics.p90IssuanceSec, false)}
+              </p>
+            </div>
+          );
+        })()}
 
         {/* KPI 2: Avg Gas & Prep (TAT 1) */}
-        <div className="rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50/80 to-fuchsia-50/30 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Gas &amp; Prep (TAT 1)</span>
-            <span className="material-symbols-outlined text-[18px] text-purple-700">science</span>
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
-            {formatDurationSeconds(overallMetrics.avgTat1Sec, true)}
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="inline-flex items-center rounded bg-purple-100 px-1 py-0.2 text-[10px] font-bold text-purple-800">
-              🟢 Sub-minute
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-slate-500">Pre-check benchmark</p>
-        </div>
+        {(() => {
+          const sla = getSlaChipMeta(overallMetrics.avgTat1Sec, 1800, 3600);
+          return (
+            <div className="rounded-2xl border border-purple-100 bg-gradient-to-br from-purple-50/80 to-fuchsia-50/30 p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Gas &amp; Prep (TAT 1)</span>
+                <span className="material-symbols-outlined text-[18px] text-purple-700">science</span>
+              </div>
+              <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
+                {formatDurationSeconds(overallMetrics.avgTat1Sec, false)}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-bold ${sla.bg} ${sla.text}`}>
+                  {sla.label}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">Create → Gas / Prep (Target ≤30m)</p>
+            </div>
+          );
+        })()}
 
         {/* KPI 3: Avg Approvals (TAT 2+3) */}
-        <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50/80 to-blue-50/30 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Approvals (TAT 2+3)</span>
-            <span className="material-symbols-outlined text-[18px] text-indigo-700">verified_user</span>
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
-            {formatDurationSeconds(overallMetrics.avgTat2Tat3Sec, true)}
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="inline-flex items-center rounded bg-indigo-100 px-1 py-0.2 text-[10px] font-bold text-indigo-800">
-              🟢 Multi-Tier
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-slate-500">Appr 1 &amp; Appr 2 sign-off</p>
-        </div>
+        {(() => {
+          const sla = getSlaChipMeta(overallMetrics.avgTat2Tat3Sec, 2400, 7200);
+          return (
+            <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50/80 to-blue-50/30 p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Approvals (TAT 2+3)</span>
+                <span className="material-symbols-outlined text-[18px] text-indigo-700">verified_user</span>
+              </div>
+              <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
+                {formatDurationSeconds(overallMetrics.avgTat2Tat3Sec, false)}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-bold ${sla.bg} ${sla.text}`}>
+                  {sla.label}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">Appr 1 + Appr 2 Sign-off</p>
+            </div>
+          );
+        })()}
 
         {/* KPI 4: Avg Closing TAT (TAT C1–C4) */}
-        <div className="rounded-2xl border border-teal-100 bg-gradient-to-br from-teal-50/80 to-emerald-50/30 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Avg Closing TAT</span>
-            <span className="material-symbols-outlined text-[18px] text-teal-700">inventory_2</span>
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
-            {formatDurationSeconds(overallMetrics.avgClosingSec, true)}
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="inline-flex items-center rounded bg-teal-100 px-1 py-0.2 text-[10px] font-bold text-teal-800">
-              🟢 Steps C1–C4
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-slate-500">Handover → Final CLSD</p>
-        </div>
+        {(() => {
+          const sla = getSlaChipMeta(overallMetrics.avgClosingSec, 2700, 3600);
+          return (
+            <div className="rounded-2xl border border-teal-100 bg-gradient-to-br from-teal-50/80 to-emerald-50/30 p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Avg Closing TAT</span>
+                <span className="material-symbols-outlined text-[18px] text-teal-700">inventory_2</span>
+              </div>
+              <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
+                {formatDurationSeconds(overallMetrics.avgClosingSec, false)}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-bold ${sla.bg} ${sla.text}`}>
+                  {sla.label}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500 font-mono">
+                P50: {formatDurationSeconds(overallMetrics.medianClosingSec, false)} · P90: {formatDurationSeconds(overallMetrics.p90ClosingSec, false)}
+              </p>
+            </div>
+          );
+        })()}
 
         {/* KPI 5: Avg Work Completion Confirmation (TAT C1+C2) */}
-        <div className="rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/80 to-green-50/30 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Acceptor Close (C1+C2)</span>
-            <span className="material-symbols-outlined text-[18px] text-emerald-700">task_alt</span>
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
-            {formatDurationSeconds(overallMetrics.avgTatC1TatC2Sec, true)}
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="inline-flex items-center rounded bg-emerald-100 px-1 py-0.2 text-[10px] font-bold text-emerald-800">
-              🟢 Site Handover
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-slate-500">Cleaned &amp; ACCL</p>
-        </div>
+        {(() => {
+          const sla = getSlaChipMeta(overallMetrics.avgTatC1TatC2Sec, 1800, 3600);
+          return (
+            <div className="rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/80 to-green-50/30 p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Acceptor Close (C1+C2)</span>
+                <span className="material-symbols-outlined text-[18px] text-emerald-700">task_alt</span>
+              </div>
+              <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
+                {formatDurationSeconds(overallMetrics.avgTatC1TatC2Sec, false)}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-bold ${sla.bg} ${sla.text}`}>
+                  {sla.label}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">Work Complete → ACCL</p>
+            </div>
+          );
+        })()}
 
         {/* KPI 6: Area Clearance & Archival (TAT C3+C4) */}
-        <div className="rounded-2xl border border-amber-100 bg-gradient-to-br from-amber-50/80 to-orange-50/30 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Area &amp; CLSD (C3+C4)</span>
-            <span className="material-symbols-outlined text-[18px] text-amber-600">lock_reset</span>
-          </div>
-          <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
-            {formatDurationSeconds(overallMetrics.avgTatC3TatC4Sec, true)}
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="inline-flex items-center rounded bg-amber-100 px-1 py-0.2 text-[10px] font-bold text-amber-800">
-              🟢 Normalization
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-slate-500">AROP &amp; Final Archive</p>
-        </div>
+        {(() => {
+          const sla = getSlaChipMeta(overallMetrics.avgTatC3TatC4Sec, 2700, 3600);
+          return (
+            <div className="rounded-2xl border border-amber-100 bg-gradient-to-br from-amber-50/80 to-orange-50/30 p-3.5 shadow-2xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Area &amp; CLSD (C3+C4)</span>
+                <span className="material-symbols-outlined text-[18px] text-amber-600">lock_reset</span>
+              </div>
+              <div className="mt-1.5 text-xl font-black text-slate-900 font-mono">
+                {formatDurationSeconds(overallMetrics.avgTatC3TatC4Sec, false)}
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <span className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10px] font-bold ${sla.bg} ${sla.text}`}>
+                  {sla.label}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">AROP → Final CLSD</p>
+            </div>
+          );
+        })()}
       </div>
+
+      {/* Outliers & Live Pending Wait Ageing Strip */}
+      {(tatInsights.slowestIssuance.length > 0 || tatInsights.liveWaitingQueue.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {tatInsights.slowestIssuance.length > 0 && (
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-rose-600">trending_up</span>
+                  Top Slowest Issuance Turnarounds
+                </span>
+                <span className="text-[10px] font-mono text-slate-400">Click row to inspect</span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {tatInsights.slowestIssuance.map(({ record, granular }) => (
+                  <button
+                    key={record.permitNo}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPermitNo(record.permitNo);
+                      setIsInspectorDismissed(false);
+                    }}
+                    className="w-full py-1.5 px-2 flex items-center justify-between text-xs hover:bg-slate-50 rounded-lg transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono font-bold text-[#006398]">{record.permitNo}</span>
+                      <span className="px-1.5 py-0.2 rounded bg-slate-100 text-[10px] font-mono text-slate-700">{record.type}</span>
+                      <span className="text-slate-500 truncate">{record.department}</span>
+                    </div>
+                    <span className="font-mono font-bold text-slate-900 shrink-0">
+                      {formatDurationSeconds(granular!.issuanceTatSec, false)} ({granular!.issuanceRating})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tatInsights.liveWaitingQueue.length > 0 && (
+            <div className="rounded-2xl border border-amber-200/80 bg-amber-50/30 p-4 shadow-2xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-amber-600">hourglass_top</span>
+                  Longest Open Queue Ageing (Pending / Floor)
+                </span>
+                <span className="text-[10px] font-mono text-amber-700">Live Wait</span>
+              </div>
+              <div className="divide-y divide-amber-100">
+                {tatInsights.liveWaitingQueue.map(({ record, granular }) => (
+                  <button
+                    key={record.permitNo}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPermitNo(record.permitNo);
+                      setIsInspectorDismissed(false);
+                    }}
+                    className="w-full py-1.5 px-2 flex items-center justify-between text-xs hover:bg-amber-50/70 rounded-lg transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono font-bold text-[#006398]">{record.permitNo}</span>
+                      <span className="text-amber-900 font-medium truncate">{granular!.pendingStageLabel}</span>
+                    </div>
+                    <span className="font-mono font-bold text-amber-900 shrink-0">
+                      {formatDurationMinutes(granular!.pendingAgeMin)} open
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3. SEPARATE TAT FOR EACH PERMIT TYPE - Matrix with View Toggle */}
       <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-sm space-y-4">
@@ -782,6 +1004,7 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                     <th className="px-3 py-3 text-center bg-blue-50 font-black text-blue-950">
                       Issuance TAT
                     </th>
+                    <th className="px-3 py-3 text-center">Issuance SLA</th>
                   </>
                 )}
 
@@ -850,22 +1073,31 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                     {(tableStepView === 'all' || tableStepView === 'issuance') && (
                       <>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-purple-50/20">
-                          {hasData ? <span className="font-bold text-purple-900">{formatDurationSeconds(s.avgTat1Sec, false)}</span> : '—'}
+                          {hasData && s.avgTat1Sec >= 0 ? <span className="font-bold text-purple-900">{formatDurationSeconds(s.avgTat1Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-sky-50/20">
-                          {hasData ? <span className="font-bold text-sky-900">{formatDurationSeconds(s.avgTat2Sec, false)}</span> : '—'}
+                          {hasData && s.avgTat2Sec >= 0 ? <span className="font-bold text-sky-900">{formatDurationSeconds(s.avgTat2Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-indigo-50/20">
-                          {hasData ? <span className="font-bold text-indigo-900">{formatDurationSeconds(s.avgTat3Sec, false)}</span> : '—'}
+                          {hasData && s.avgTat3Sec >= 0 ? <span className="font-bold text-indigo-900">{formatDurationSeconds(s.avgTat3Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-teal-50/20">
-                          {hasData ? <span className="font-bold text-teal-900">{formatDurationSeconds(s.avgTat4Sec, false)}</span> : '—'}
+                          {hasData && s.avgTat4Sec >= 0 ? <span className="font-bold text-teal-900">{formatDurationSeconds(s.avgTat4Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-emerald-50/20">
-                          {hasData ? <span className="font-bold text-emerald-900">{formatDurationSeconds(s.avgTat5Sec, false)}</span> : '—'}
+                          {hasData && s.avgTat5Sec >= 0 ? <span className="font-bold text-emerald-900">{formatDurationSeconds(s.avgTat5Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-3 py-3 text-center font-mono text-xs bg-blue-50/40">
-                          {hasData ? <span className="font-black text-[#006398]">{formatDurationSeconds(s.avgIssuanceSec, true)}</span> : '—'}
+                          {hasData && s.avgIssuanceSec >= 0 ? <span className="font-black text-[#006398]">{formatDurationSeconds(s.avgIssuanceSec, true)}</span> : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-center text-xs">
+                          {hasData && s.avgIssuanceSec >= 0 ? (
+                            <span className="inline-flex rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-[11px] font-bold text-blue-900">
+                              {s.issuanceRating}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px]">{hasData ? '⏳ Sync Pending' : '—'}</span>
+                          )}
                         </td>
                       </>
                     )}
@@ -874,19 +1106,19 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                     {(tableStepView === 'all' || tableStepView === 'closing') && (
                       <>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-amber-50/20">
-                          {hasData && s.avgTatC1Sec > 0 ? <span className="font-bold text-amber-900">{formatDurationSeconds(s.avgTatC1Sec, false)}</span> : '—'}
+                          {hasData && s.avgTatC1Sec >= 0 ? <span className="font-bold text-amber-900">{formatDurationSeconds(s.avgTatC1Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-orange-50/20">
-                          {hasData && s.avgTatC2Sec > 0 ? <span className="font-bold text-orange-900">{formatDurationSeconds(s.avgTatC2Sec, false)}</span> : '—'}
+                          {hasData && s.avgTatC2Sec >= 0 ? <span className="font-bold text-orange-900">{formatDurationSeconds(s.avgTatC2Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-rose-50/20">
-                          {hasData && s.avgTatC3Sec > 0 ? <span className="font-bold text-rose-900">{formatDurationSeconds(s.avgTatC3Sec, false)}</span> : '—'}
+                          {hasData && s.avgTatC3Sec >= 0 ? <span className="font-bold text-rose-900">{formatDurationSeconds(s.avgTatC3Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-2.5 py-3 text-center font-mono text-xs bg-red-50/20">
-                          {hasData && s.avgTatC4Sec > 0 ? <span className="font-bold text-red-900">{formatDurationSeconds(s.avgTatC4Sec, false)}</span> : '—'}
+                          {hasData && s.avgTatC4Sec >= 0 ? <span className="font-bold text-red-900">{formatDurationSeconds(s.avgTatC4Sec, false)}</span> : '—'}
                         </td>
                         <td className="px-3 py-3 text-center font-mono text-xs bg-emerald-50/40">
-                          {hasData && s.avgClosingSec > 0 ? <span className="font-black text-emerald-900">{formatDurationSeconds(s.avgClosingSec, true)}</span> : '—'}
+                          {hasData && s.avgClosingSec >= 0 ? <span className="font-black text-emerald-900">{formatDurationSeconds(s.avgClosingSec, true)}</span> : '—'}
                         </td>
                         <td className="px-3 py-3 text-center text-xs">
                           {hasData && s.avgClosingSec > 0 ? (
@@ -943,7 +1175,7 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">
-                  Exact interval timestamps extracted from SAP CDS audit logs &amp; approval actions (in-memory cached)
+                  Exact interval timestamps extracted from live SAP permit approvals &amp; lifecycle audit trail
                 </p>
                 <div className="flex items-center gap-2 flex-wrap mt-1">
                   <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
@@ -1036,8 +1268,18 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                       : 'End-to-End Permit Lifecycle (Issuance & Closing)'}
                   </span>
                 </span>
-                <span className="font-bold text-emerald-700 font-mono text-[10px] bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  Live SAP Events
+                <span className={`font-bold font-mono text-[10px] px-2 py-0.5 rounded border ${
+                  inspectedRecord.granularTat.isAuditSynced
+                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                    : inspectedRecord.granularTat.dataSource === 'sap_headers'
+                    ? 'text-blue-700 bg-blue-50 border-blue-200'
+                    : 'text-amber-700 bg-amber-50 border-amber-200'
+                }`}>
+                  {inspectedRecord.granularTat.isAuditSynced
+                    ? 'Live SAP Audit Events'
+                    : inspectedRecord.granularTat.dataSource === 'sap_headers'
+                    ? 'SAP Header Timestamps'
+                    : 'Audit Sync Pending'}
                 </span>
               </div>
 
@@ -1471,15 +1713,42 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
 
       {/* 5. GRANULAR MASTER TABLE */}
       <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <span className="material-symbols-outlined text-[20px] text-[#006398]">table_chart</span>
               Granular Turnaround Time Master Ledger ({filteredRecords.length} Permits)
             </h3>
             <p className="text-xs text-slate-500">
-              Select any permit row to inspect step intervals.
+              Click any permit row (or press Enter) to inspect step-by-step timestamps. Toggle step columns for laptop or wide-screen review.
             </p>
+          </div>
+
+          <div className="inline-flex w-fit items-center rounded-xl border border-slate-200 bg-slate-50 p-1 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setShowDetailedSteps(false)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                !showDetailedSteps
+                  ? 'bg-[#006398] text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
+              title="Compact summary view fitted for laptop screens"
+            >
+              Summary View
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDetailedSteps(true)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                showDetailedSteps
+                  ? 'bg-[#006398] text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+              }`}
+              title="Expand all 9 individual Issuance (1–5) and Closing (C1–C4) columns"
+            >
+              All 9 Step Columns
+            </button>
           </div>
         </div>
 
@@ -1494,44 +1763,51 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                 <tr>
                   <th className="px-3 py-3">Permit #</th>
                   <th className="px-3 py-3">Type</th>
-                  <th className="px-3 py-3">Plant</th>
-                  <th className="px-3 py-3">Functional Loc</th>
-                  <th className="px-3 py-3">Ref / MO Type</th>
+                  <th className="px-3 py-3">Plant / Asset</th>
+                  <th className="px-3 py-3">SAP Ref</th>
                   <th className="px-3 py-3">Department</th>
 
                   {/* Issuance columns */}
-                  <th className="px-2.5 py-3 text-center bg-purple-50/60 text-purple-900">
-                    TAT 1 (Gas)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-sky-50/60 text-sky-900">
-                    TAT 2 (Appr1)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-indigo-50/60 text-indigo-900">
-                    TAT 3 (Appr2)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-teal-50/60 text-teal-900">
-                    TAT 4 (Acceptor)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-emerald-50/60 text-emerald-900">
-                    TAT 5 (Area Op)
-                  </th>
+                  {showDetailedSteps && (
+                    <>
+                      <th className="px-2.5 py-3 text-center bg-purple-50/60 text-purple-900">
+                        TAT 1 (Gas)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-sky-50/60 text-sky-900">
+                        TAT 2 (Appr1)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-indigo-50/60 text-indigo-900">
+                        TAT 3 (Appr2)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-teal-50/60 text-teal-900">
+                        TAT 4 (Acceptor)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-emerald-50/60 text-emerald-900">
+                        TAT 5 (Area Op)
+                      </th>
+                    </>
+                  )}
                   <th className="px-3 py-3 text-center bg-blue-50 font-black text-blue-950">
                     Issuance TAT
                   </th>
 
                   {/* Closing columns */}
-                  <th className="px-2.5 py-3 text-center bg-amber-50/60 text-amber-900">
-                    TAT C1 (Work)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-orange-50/60 text-orange-900">
-                    TAT C2 (ACCL)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-rose-50/60 text-rose-900">
-                    TAT C3 (AROP)
-                  </th>
-                  <th className="px-2.5 py-3 text-center bg-red-50/60 text-red-900">
-                    TAT C4 (CLSD)
-                  </th>
+                  {showDetailedSteps && (
+                    <>
+                      <th className="px-2.5 py-3 text-center bg-amber-50/60 text-amber-900">
+                        TAT C1 (Work)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-orange-50/60 text-orange-900">
+                        TAT C2 (ACCL)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-rose-50/60 text-rose-900">
+                        TAT C3 (AROP)
+                      </th>
+                      <th className="px-2.5 py-3 text-center bg-red-50/60 text-red-900">
+                        TAT C4 (CLSD)
+                      </th>
+                    </>
+                  )}
                   <th className="px-3 py-3 text-center bg-emerald-50 font-black text-emerald-950">
                     Closing TAT
                   </th>
@@ -1544,19 +1820,27 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                 {filteredRecords.map((r) => {
                   const g = r.granularTat;
                   const isCurrent = inspectedRecord?.permitNo === r.permitNo;
+                  const selectRow = () => {
+                    setSelectedPermitNo(r.permitNo);
+                    setIsInspectorDismissed(false);
+                  };
                   return (
                     <tr
                       key={r.permitNo}
-                      onClick={() => {
-                        setSelectedPermitNo(r.permitNo);
-                        setIsInspectorDismissed(false);
+                      tabIndex={0}
+                      onClick={selectRow}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          selectRow();
+                        }
                       }}
-                      className={`cursor-pointer transition ${
+                      className={`cursor-pointer transition focus:outline-none focus:bg-blue-50/80 ${
                         isCurrent ? 'bg-blue-50/70 font-semibold' : 'hover:bg-slate-50'
                       }`}
                     >
                       {/* Permit No */}
-                      <td className="px-3 py-2.5 font-mono font-bold text-[#006398]">
+                      <td className="px-3 py-2.5 font-mono font-bold text-[#006398] whitespace-nowrap">
                         {r.permitNo}
                       </td>
 
@@ -1567,16 +1851,19 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                         </span>
                       </td>
 
-                      {/* Plant */}
-                      <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap text-[11px]">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-bold">
-                          {r.werks || r.rawPermit?.Werks || '—'}
-                        </span>
-                      </td>
-
-                      {/* Functional Location */}
-                      <td className="px-3 py-2.5 font-mono text-slate-700 max-w-[130px] truncate text-[11px]" title={r.tplnr || r.rawPermit?.Tplnr || '—'}>
-                        {r.tplnr || r.rawPermit?.Tplnr || '—'}
+                      {/* Plant / Asset */}
+                      <td className="px-3 py-2.5 font-mono text-slate-700 text-[11px]">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="inline-flex w-fit px-1.5 py-0.2 rounded bg-slate-100 border border-slate-200 font-bold text-[10px]">
+                            {r.werks || r.rawPermit?.Werks || '—'}
+                          </span>
+                          <span
+                            className="max-w-[140px] truncate text-slate-600"
+                            title={r.tplnr || r.rawPermit?.Tplnr || r.location || '—'}
+                          >
+                            {r.tplnr || r.rawPermit?.Tplnr || r.location || '—'}
+                          </span>
+                        </div>
                       </td>
 
                       {/* Ref / MO Type */}
@@ -1620,47 +1907,60 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                       </td>
 
                       {/* Issuance Steps */}
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-purple-50/20">
-                        <span className="font-bold text-purple-900">{g?.tat1Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-sky-50/20">
-                        <span className="font-bold text-sky-900">{g?.tat2Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-indigo-50/20">
-                        <span className="font-bold text-indigo-900">{g?.tat3Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-teal-50/20">
-                        <span className="font-bold text-teal-900">{g?.tat4Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-emerald-50/20">
-                        <span className="font-bold text-emerald-900">{g?.tat5Formatted || '—'}</span>
-                      </td>
-                      <td className="px-3 py-2.5 text-center font-mono bg-blue-50/40">
+                      {showDetailedSteps && (
+                        <>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-purple-50/20">
+                            <span className="font-bold text-purple-900">{g?.tat1Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-sky-50/20">
+                            <span className="font-bold text-sky-900">{g?.tat2Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-indigo-50/20">
+                            <span className="font-bold text-indigo-900">{g?.tat3Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-teal-50/20">
+                            <span className="font-bold text-teal-900">{g?.tat4Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-emerald-50/20">
+                            <span className="font-bold text-emerald-900">{g?.tat5Formatted || '—'}</span>
+                          </td>
+                        </>
+                      )}
+                      <td className="px-3 py-2.5 text-center font-mono bg-blue-50/40 whitespace-nowrap">
                         <span className="font-black text-[#006398]">{g?.issuanceTatFormatted || '—'}</span>
                       </td>
 
                       {/* Closing Steps */}
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-amber-50/20">
-                        <span className="font-bold text-amber-900">{g?.tatC1Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-orange-50/20">
-                        <span className="font-bold text-orange-900">{g?.tatC2Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-rose-50/20">
-                        <span className="font-bold text-rose-900">{g?.tatC3Formatted || '—'}</span>
-                      </td>
-                      <td className="px-2.5 py-2.5 text-center font-mono bg-red-50/20">
-                        <span className="font-bold text-red-900">{g?.tatC4Formatted || '—'}</span>
-                      </td>
-                      <td className="px-3 py-2.5 text-center font-mono bg-emerald-50/40">
+                      {showDetailedSteps && (
+                        <>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-amber-50/20">
+                            <span className="font-bold text-amber-900">{g?.tatC1Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-orange-50/20">
+                            <span className="font-bold text-orange-900">{g?.tatC2Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-rose-50/20">
+                            <span className="font-bold text-rose-900">{g?.tatC3Formatted || '—'}</span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono bg-red-50/20">
+                            <span className="font-bold text-red-900">{g?.tatC4Formatted || '—'}</span>
+                          </td>
+                        </>
+                      )}
+                      <td className="px-3 py-2.5 text-center font-mono bg-emerald-50/40 whitespace-nowrap">
                         <span className="font-black text-emerald-900">{g?.closingTatFormatted || '—'}</span>
                       </td>
 
                       {/* Status */}
                       <td className="px-3 py-2.5 text-center">
-                        <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-700">
-                          {r.status || 'CRTD'}
-                        </span>
+                        {(() => {
+                          const st = formatPermitStatusLabel(r.status);
+                          return (
+                            <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 whitespace-nowrap" title={st.code}>
+                              {st.label}
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       {/* Inspect Button */}
@@ -1669,8 +1969,7 @@ export const PermitTatAnalytics: React.FC<PermitTatAnalyticsProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSelectedPermitNo(r.permitNo);
-                            setIsInspectorDismissed(false);
+                            selectRow();
                           }}
                           className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
                             isCurrent

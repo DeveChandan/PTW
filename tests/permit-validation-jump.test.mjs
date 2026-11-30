@@ -10,10 +10,19 @@ const result = await build({
         getValidationTarget,
         buildPlantSelectOptions,
         getBlankPermitDefaultPrerequisites,
+        resolveCategoryToggle,
+        hasColdPrimaryWithRiskConflict,
+        COLD_WORK_PRIMARY_BLOCK_MSG,
         DEFAULT_PLANT_CODE,
         BLANK_PERMIT_AUFNR,
         BLANK_PERMIT_COMMENT
       } from './src/features/permits/PermitCreateModule';
+      export {
+        PLANT_OPTIONS,
+        buildPlantOptions,
+        getDefaultPlantFilter,
+        formatPlantLabel,
+      } from './src/core/ptw/plants';
     `,
     resolveDir: process.cwd(),
     loader: 'tsx'
@@ -36,10 +45,76 @@ const {
   getValidationTarget,
   buildPlantSelectOptions,
   getBlankPermitDefaultPrerequisites,
+  resolveCategoryToggle,
+  hasColdPrimaryWithRiskConflict,
+  COLD_WORK_PRIMARY_BLOCK_MSG,
   DEFAULT_PLANT_CODE,
   BLANK_PERMIT_AUFNR,
-  BLANK_PERMIT_COMMENT
+  BLANK_PERMIT_COMMENT,
+  PLANT_OPTIONS,
+  buildPlantOptions,
+  getDefaultPlantFilter,
+  formatPlantLabel
 } = compiled.exports;
+
+test('resolveCategoryToggle makes the first picked category primary and promotes next combined category when unselected', () => {
+  // 1. First pick automatically sets primary
+  const step1 = resolveCategoryToggle({ primaryType: '', additionalTypes: [] }, 'HOT');
+  assert.deepEqual(step1.next, { primaryType: 'HOT', additionalTypes: [] });
+  assert.equal(step1.openedChecklistFor, 'HOT');
+
+  // 2. Second pick becomes Combined additional category
+  const step2 = resolveCategoryToggle(step1.next, 'CSE');
+  assert.deepEqual(step2.next, { primaryType: 'HOT', additionalTypes: ['CSE'] });
+  assert.equal(step2.openedChecklistFor, 'CSE');
+
+  // 3. Unselecting current primary promotes first combined category (CSE) to Primary
+  const step3 = resolveCategoryToggle(step2.next, 'HOT');
+  assert.deepEqual(step3.next, { primaryType: 'CSE', additionalTypes: [] });
+  assert.equal(step3.openedChecklistFor, undefined);
+
+  // 4. Unselecting last remaining category clears primary
+  const step4 = resolveCategoryToggle(step3.next, 'CSE');
+  assert.deepEqual(step4.next, { primaryType: '', additionalTypes: [] });
+});
+
+test('Cold Work primary hierarchy allows Risk Primary + Cold Combined, blocks Risk under Cold Primary, and never auto-promotes Cold over Risk', () => {
+  // 1. Cold Work selected first alone -> becomes Primary, then adding Risk category is blocked
+  const coldOnly = resolveCategoryToggle({ primaryType: '', additionalTypes: [] }, 'COLD');
+  assert.deepEqual(coldOnly.next, { primaryType: 'COLD', additionalTypes: [] });
+  assert.equal(coldOnly.blockedReason, undefined);
+
+  const blockedHot = resolveCategoryToggle(coldOnly.next, 'HOT');
+  assert.equal(blockedHot.blockedReason, COLD_WORK_PRIMARY_BLOCK_MSG);
+  assert.deepEqual(blockedHot.next, { primaryType: 'COLD', additionalTypes: [] });
+  assert.equal(blockedHot.openedChecklistFor, undefined);
+
+  // Unselecting Cold Work clears primary so user can pick Risk first
+  const clearedCold = resolveCategoryToggle(coldOnly.next, 'COLD');
+  assert.deepEqual(clearedCold.next, { primaryType: '', additionalTypes: [] });
+
+  // 2. Risk Work Primary + Cold Work Combined + another Risk Work is allowed
+  const withHotPrimary = resolveCategoryToggle({ primaryType: '', additionalTypes: [] }, 'HOT');
+  const withHotAndCold = resolveCategoryToggle(withHotPrimary.next, 'COLD');
+  assert.equal(withHotAndCold.blockedReason, undefined);
+  assert.deepEqual(withHotAndCold.next, { primaryType: 'HOT', additionalTypes: ['COLD'] });
+
+  const withHotColdCse = resolveCategoryToggle(withHotAndCold.next, 'CSE');
+  assert.deepEqual(withHotColdCse.next, { primaryType: 'HOT', additionalTypes: ['COLD', 'CSE'] });
+
+  // 3. Unselecting HOT promotes CSE (not COLD) to Primary
+  const afterUnselectHot = resolveCategoryToggle(withHotColdCse.next, 'HOT');
+  assert.deepEqual(afterUnselectHot.next, { primaryType: 'CSE', additionalTypes: ['COLD'] });
+
+  // 4. Unselecting CSE leaves COLD alone as Primary
+  const afterUnselectCse = resolveCategoryToggle(afterUnselectHot.next, 'CSE');
+  assert.deepEqual(afterUnselectCse.next, { primaryType: 'COLD', additionalTypes: [] });
+
+  // 5. Conflict detector only flags Cold Primary + non-Cold category
+  assert.equal(hasColdPrimaryWithRiskConflict('COLD', []), false);
+  assert.equal(hasColdPrimaryWithRiskConflict('HOT', ['COLD']), false);
+  assert.equal(hasColdPrimaryWithRiskConflict('COLD', ['CSE']), true);
+});
 
 test('Validation Target: Validity period expiration properly maps to Step 2 and field-valid-to-datetime', () => {
   const target = getValidationTarget('The permit validity period has already ended.');
@@ -196,10 +271,32 @@ test('Blank Permit & Plant (Werks) dropdown defaults, options, and validation ma
   assert.equal(blankPrereqs.gasTestRequired, 'N');
   assert.equal(blankPrereqs.isolationRequired, ' ');
 
-  assert.deepEqual(buildPlantSelectOptions(), ['1001', '1002']);
-  assert.deepEqual(buildPlantSelectOptions('1002'), ['1001', '1002']);
-  assert.deepEqual(buildPlantSelectOptions('1001'), ['1001', '1002']);
-  assert.deepEqual(buildPlantSelectOptions('1003'), ['1001', '1002', '1003']);
+  assert.deepEqual(buildPlantSelectOptions(), ['1001', '1002', '1003', '3001']);
+  assert.deepEqual(buildPlantSelectOptions('1002'), ['1001', '1002', '1003', '3001']);
+  assert.deepEqual(buildPlantSelectOptions('1001'), ['1001', '1002', '1003', '3001']);
+  assert.deepEqual(buildPlantSelectOptions('1003'), ['1001', '1002', '1003', '3001']);
+  assert.deepEqual(buildPlantSelectOptions('3001'), ['1001', '1002', '1003', '3001']);
+  assert.deepEqual(buildPlantSelectOptions('1004'), ['1001', '1002', '1003', '3001', '1004']);
+
+  assert.deepEqual(
+    PLANT_OPTIONS.map((p) => p.label),
+    ['1001 - Ranjit Nagar', '1002 - Dahej', '1003 - Jolva', '3001 - Jolva-EV']
+  );
+  assert.deepEqual(buildPlantOptions({ includeAll: true }), [
+    { value: '1001', label: '1001 - Ranjit Nagar' },
+    { value: '1002', label: '1002 - Dahej' },
+    { value: '1003', label: '1003 - Jolva' },
+    { value: '3001', label: '3001 - Jolva-EV' },
+    { value: 'ALL', label: 'All Plants' },
+  ]);
+  assert.equal(getDefaultPlantFilter(''), '1002');
+  assert.equal(getDefaultPlantFilter(undefined), '1002');
+  assert.equal(getDefaultPlantFilter('1003'), '1003');
+  assert.equal(formatPlantLabel('1001'), '1001 - Ranjit Nagar');
+  assert.equal(formatPlantLabel('1002'), '1002 - Dahej');
+  assert.equal(formatPlantLabel('1003'), '1003 - Jolva');
+  assert.equal(formatPlantLabel('3001'), '3001 - Jolva-EV');
+  assert.equal(formatPlantLabel('ALL'), 'All Plants');
 
   const werksTarget = getValidationTarget('Plant (Werks) is mandatory. Select the SAP plant code.');
   assert.equal(werksTarget.tab, 'general');
@@ -211,5 +308,33 @@ test('Blank Permit & Plant (Werks) dropdown defaults, options, and validation ma
   assert.equal(schemaWerksTarget.tab, 'general');
   assert.equal(schemaWerksTarget.fieldId, 'field-werks');
 });
+
+test('Validation Target: ReferenceNo (30-char limit), DRAW/RADP fields, and custom safety checks route to their exact fields', () => {
+  const jsaTarget = getValidationTarget('Signed JSA document reference (JSA1) ReferenceNo must be at most 30 characters (35/30).');
+  assert.equal(jsaTarget.tab, 'procedure');
+  assert.equal(jsaTarget.stepNumber, 3);
+  assert.equal(jsaTarget.fieldId, 'procedure-field-JSA1');
+
+  const drawTarget = getValidationTarget('Isolation drawing reference (DRAW) ReferenceNo must be at most 30 characters (34/30).');
+  assert.equal(drawTarget.tab, 'procedure');
+  assert.equal(drawTarget.stepNumber, 3);
+  assert.equal(drawTarget.fieldId, 'procedure-field-DRAW');
+
+  const radpTarget = getValidationTarget('Supporting radiation permit reference (RADP) ReferenceNo must be at most 30 characters (32/30).');
+  assert.equal(radpTarget.tab, 'procedure');
+  assert.equal(radpTarget.stepNumber, 3);
+  assert.equal(radpTarget.fieldId, 'procedure-field-RADP');
+
+  const genericRefTarget = getValidationTarget('ReferenceNo must be at most 30 characters.');
+  assert.equal(genericRefTarget.tab, 'procedure');
+  assert.equal(genericRefTarget.stepNumber, 3);
+  assert.equal(genericRefTarget.fieldId, 'procedure-field-JSA1');
+
+  const customSafetyTarget = getValidationTarget('Select YES, NO, or NA for custom safety check #S01 (Verify barricade) before proceeding.');
+  assert.equal(customSafetyTarget.tab, 'ppe');
+  assert.equal(customSafetyTarget.stepNumber, 5);
+  assert.equal(customSafetyTarget.fieldId, 'field-custom-safety-checks');
+});
+
 
 

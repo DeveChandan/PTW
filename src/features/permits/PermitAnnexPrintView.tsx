@@ -2,6 +2,150 @@ import React, { useMemo } from 'react';
 import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/types/ptw.types';
 import { useUserDirectory } from '../../core/utils/authorityFormatter';
 
+export interface SectionHSignerInfo {
+  name: string;
+  date: string;
+  time: string;
+  isSigned: boolean;
+}
+
+export interface SectionHIsolationResult {
+  electrical: SectionHSignerInfo;
+  other: SectionHSignerInfo;
+}
+
+function unwrapODataList<T = any>(raw: any): T[] {
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.results)) return raw.results;
+  return [];
+}
+
+function parseIsoDateAndTime(rawAt?: string | null, rawDate?: string | null, rawTime?: string | null): { date: string; time: string } {
+  const datePart = rawDate ? String(rawDate).trim().slice(0, 10) : '';
+  const timePart = rawTime ? String(rawTime).trim().slice(0, 8) : '';
+  if (datePart || timePart) {
+    return { date: datePart, time: timePart };
+  }
+  if (!rawAt) return { date: '', time: '' };
+  const s = String(rawAt).trim();
+  if (s.includes('T')) {
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      return {
+        date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+        time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`,
+      };
+    }
+    const [dStr, tStr] = s.split('T');
+    return { date: dStr || '', time: tStr ? tStr.slice(0, 8) : '' };
+  }
+  return { date: s.slice(0, 10), time: '' };
+}
+
+function isElectricalIsolationEntry(item: any, cert?: any): boolean {
+  const type = String(item?.IsolType || '').trim().toUpperCase();
+  const method = String(item?.IsolMethod || '').trim().toUpperCase();
+  if (['ELEC', 'EL', 'ELECTRICAL', 'POWER', 'LOTO_E', 'E'].includes(type)) return true;
+  if (['BREAKER', 'FUSE', 'SWITCH', 'MCC'].includes(method)) return true;
+  const text = `${item?.IsolationPoint || ''} ${item?.Remarks || ''} ${cert?.Remarks || ''} ${cert?.description || ''}`.toLowerCase();
+  return /\b(elec|electrical|breaker|fuse|mcc|switchgear|feeder|motor|panel|substation)\b/.test(text);
+}
+
+/**
+ * Extracts Electrical Energy and Other Energy Sources isolation approver/isolator details
+ * from expanded SAP `_Isolation` headers (`ApprovedBy`, `VerifiedBy`, `ApprovedDate`, `ApprovedTime`)
+ * and `_Item` records (`IsolatedBy`, `ZeroEnergyBy`, `IsolatedAt`, `ZeroEnergyAt`).
+ */
+export function resolveSectionHIsolationData(permit: any): SectionHIsolationResult {
+  const certs = unwrapODataList<any>(permit?._Isolation);
+  const pickSigner = (item: any, cert: any): SectionHSignerInfo => {
+    const itemName = (item?.IsolatedBy || item?.PointIsolatedBy || item?.ZeroEnergyBy || '').trim();
+    if (itemName) {
+      const dt = parseIsoDateAndTime(
+        item?.IsolatedAt || item?.PointIsolatedAt || item?.ZeroEnergyAt || item?.LastChangedAt,
+        item?.IsolatedDate,
+        item?.IsolatedTime
+      );
+      const certFallbackDt = parseIsoDateAndTime(cert?.LastChangedAt, cert?.ApprovedDate || cert?.VerifiedDate, cert?.ApprovedTime || cert?.VerifiedTime);
+      return {
+        name: itemName,
+        date: dt.date || certFallbackDt.date,
+        time: dt.time || certFallbackDt.time,
+        isSigned: true,
+      };
+    }
+
+    const headerName = (
+      cert?.ApprovedBy ||
+      cert?.VerifiedBy ||
+      cert?.IsolatedBy ||
+      ''
+    ).trim();
+    if (headerName) {
+      const useVerified = !cert?.ApprovedBy && Boolean(cert?.VerifiedBy);
+      const dt = parseIsoDateAndTime(
+        cert?.LastChangedAt,
+        useVerified ? cert?.VerifiedDate : (cert?.ApprovedDate || cert?.IsolatedDate || cert?.VerifiedDate),
+        useVerified ? cert?.VerifiedTime : (cert?.ApprovedTime || cert?.IsolatedTime || cert?.VerifiedTime)
+      );
+      return { name: headerName, date: dt.date, time: dt.time, isSigned: true };
+    }
+    return { name: '', date: '', time: '', isSigned: false };
+  };
+
+  let electrical: SectionHSignerInfo = { name: '', date: '', time: '', isSigned: false };
+  let other: SectionHSignerInfo = { name: '', date: '', time: '', isSigned: false };
+
+  for (const cert of certs) {
+    const items = unwrapODataList<any>(cert?._Item);
+    if (items.length > 0) {
+      for (const item of items) {
+        if (isElectricalIsolationEntry(item, cert)) {
+          if (!electrical.isSigned) {
+            const candidate = pickSigner(item, cert);
+            if (candidate.isSigned) electrical = candidate;
+          }
+        } else if (!other.isSigned) {
+          const candidate = pickSigner(item, cert);
+          if (candidate.isSigned) other = candidate;
+        }
+      }
+    } else {
+      const candidate = pickSigner(null, cert);
+      if (candidate.isSigned) {
+        if (isElectricalIsolationEntry(null, cert) || permit?.PermitType === 'ELEC') {
+          if (!electrical.isSigned) electrical = candidate;
+        } else if (!other.isSigned) {
+          other = candidate;
+        }
+      }
+    }
+  }
+
+  // Fallback when ElectricalIncharge is recorded directly on permit header without ELEC item signer
+  if (!electrical.isSigned && (permit?.ElectricalIncharge || '').trim()) {
+    electrical = {
+      name: String(permit.ElectricalIncharge).trim(),
+      date: permit?.IsolationRestoredDate || '',
+      time: permit?.IsolationRestoredTime || '',
+      isSigned: true,
+    };
+  }
+
+  // If cert only had ApprovedBy/VerifiedBy without separating electrical/other and neither item matched electrical,
+  // still ensure Electrical Energy picks up an Electrical prep (FE01) if no dedicated electrical item existed.
+  if (!electrical.isSigned && other.isSigned) {
+    const safetyList = unwrapODataList<any>(permit?._Safety);
+    const hasElecPrep = safetyList.some((s: any) => String(s?.ItemCode || '').toUpperCase() === 'FE01' && s?.Response === 'YES');
+    const isElecCat = String(permit?.PermitType || '').toUpperCase() === 'ELEC';
+    if ((hasElecPrep || isElecCat) && certs.length === 1 && unwrapODataList<any>(certs[0]?._Item).length === 0) {
+      electrical = other;
+    }
+  }
+
+  return { electrical, other };
+}
+
 interface PermitAnnexPrintViewProps {
   permit: PermitDeepInsertResponse | PermitInfoRecord | any;
   includeReverseSide?: boolean;
@@ -502,13 +646,21 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
   const rescuePlan = permit?.RiggingPlanRescuePlan || getPrepRemarks('RESC') || getPrepRemarks('RIGP') || '—';
   const isolationTag = permit?.LotoCertNo || permit?.IsolationNo || '—';
 
+  const sectionHIsolation = useMemo(() => resolveSectionHIsolationData(permit), [permit]);
+  const elecIsolationFormatted = sectionHIsolation.electrical.name
+    ? formatAuthority(sectionHIsolation.electrical.name)
+    : '';
+  const otherIsolationFormatted = sectionHIsolation.other.name
+    ? formatAuthority(sectionHIsolation.other.name)
+    : '';
+
   return (
     <div className="ptw-official-annexure-print font-sans text-black leading-tight bg-white">
       {/* ========================================================================= */}
       {/* ========================================================================= */}
       {/* PAGE 1: FRONT SIDE (PDF PAGE 55) */}
       {/* ========================================================================= */}
-      <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[265mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[265mm] print:h-auto print:shadow-none print:border-2 print:border-black">
+      <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[283mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[283mm] print:h-auto print:shadow-none print:border-2 print:border-black">
         <div>
           {/* Form Annexure Header */}
           <div className="mb-1 text-center">
@@ -621,9 +773,9 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
             <div className="text-[10px] font-black uppercase mb-1">Section C: Nature of Work</div>
             <div className="grid grid-cols-4 gap-x-2 gap-y-1">
               <CheckSquare checked={hasNature('height') || isCategory('HGHT')} label="Work at Height" />
-              <CheckSquare checked={hasNature('welding') || hasNature('cutting') || isCategory('HOT')} label="Welding/Gas Cutting" />
+              <CheckSquare checked={hasNature('welding') || hasNature('gas cutting') || hasNature('gas_cut') || hasNature('weld') || isCategory('HOT')} label="Welding/Gas Cutting" />
               <CheckSquare checked={hasNature('hot tap')} label="Hot Tapping" />
-              <CheckSquare checked={hasNature('opening') || hasNature('line') || isCategory('LINE')} label="Opening Line/Equipment" />
+              <CheckSquare checked={hasNature('opening') || hasNature('line') || hasNature('open_line') || hasNature('open_equip') || isCategory('LINE')} label="Opening Line/Equipment" />
 
               <CheckSquare checked={hasNature('excavation') || isCategory('EXCV')} label="Excavation" />
               <CheckSquare checked={hasNature('civil')} label="Civil work" />
@@ -765,15 +917,16 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
         </div>
 
         {/* Page Footer */}
-        <div className="text-right text-[8px] font-mono text-slate-500 pt-1 border-t border-black/40 mt-1">
-          HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited Dahej · Page 1 of 2
+        <div className="flex justify-between items-center text-[8px] font-mono text-slate-600 pt-1 border-t border-black/40 mt-1">
+          <span>Work Permit No.: <strong className="text-black">{permitNo}</strong> · Plant {permit?.Werks || '1002'}</span>
+          <span>HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited · Page 1 of {includeReverseSide ? '4' : '2'}</span>
         </div>
       </div>
 
       {/* ========================================================================= */}
       {/* PAGE 2: FRONT SIDE CONTINUED (PDF PAGE 56) */}
       {/* ========================================================================= */}
-      <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[265mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[265mm] print:h-auto print:shadow-none print:border-2 print:border-black">
+      <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[283mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[283mm] print:h-auto print:shadow-none print:border-2 print:border-black">
         <div>
           {/* Page 2 Top Header */}
           <div className="flex justify-between items-center text-[10px] font-bold border-b border-black pb-0.5 mb-1.5">
@@ -850,7 +1003,14 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
           {/* SECTION H: ISOLATION */}
           {/* ========================================================================= */}
           <div className="border border-black p-1.5 mb-1">
-            <div className="text-[10px] font-black uppercase mb-1">Section H: Isolation</div>
+            <div className="text-[10px] font-black uppercase mb-1 flex items-center justify-between">
+              <span>Section H: Isolation</span>
+              {(sectionHIsolation.electrical.isSigned || sectionHIsolation.other.isSigned) && (
+                <span className="text-[7.5px] font-mono text-emerald-800 font-bold border border-emerald-800/40 px-1 py-0.2 rounded bg-emerald-50">
+                  [ISOLATION AUTHORIZED IN SAP]
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {/* Electrical Energy */}
               <div className="border border-black p-1.5 flex flex-col justify-between">
@@ -859,9 +1019,29 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
                   I certify that the machine / equipment is isolated from source of electrical energy by Switching off / fuse removal / LOTO
                 </p>
                 <div className="text-[9px] space-y-1">
-                  <div>Name: <span className="font-mono underline font-medium">{permit?._Isolation?.[0]?.IsolatedBy || '______________________'}</span></div>
-                  <div>Signature: __________________________</div>
-                  <div>Date: <span className="font-mono underline">{permit?._Isolation?.[0]?.IsolatedDate || '_____/_____/________'}</span> At: <span className="font-mono underline">{permit?._Isolation?.[0]?.IsolatedTime || '______'}</span> Hrs</div>
+                  <div>
+                    Name:{' '}
+                    <span className="font-mono underline font-medium">
+                      {elecIsolationFormatted && elecIsolationFormatted !== '—' ? elecIsolationFormatted : '______________________'}
+                    </span>
+                  </div>
+                  <div>
+                    Signature:{' '}
+                    <span className={`font-mono underline ${sectionHIsolation.electrical.isSigned ? 'font-bold text-[8px] text-emerald-800' : ''}`}>
+                      {sectionHIsolation.electrical.isSigned ? '[DIGITALLY ISOLATED / APPROVED]' : '__________________________'}
+                    </span>
+                  </div>
+                  <div>
+                    Date:{' '}
+                    <span className="font-mono underline">
+                      {sectionHIsolation.electrical.date || '_____/_____/________'}
+                    </span>{' '}
+                    At:{' '}
+                    <span className="font-mono underline">
+                      {sectionHIsolation.electrical.time || '______'}
+                    </span>{' '}
+                    Hrs
+                  </div>
                 </div>
               </div>
 
@@ -872,9 +1052,29 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
                   I certify that the machine / equipment is isolated from other source of energy
                 </p>
                 <div className="text-[9px] space-y-1">
-                  <div>Name: <span className="font-mono underline font-medium">{permit?._Isolation?.[0]?.ZeroEnergyBy || '______________________'}</span></div>
-                  <div>Signature: __________________________</div>
-                  <div>Date: <span className="font-mono underline">_____/_____/________</span> At: ______ Hrs</div>
+                  <div>
+                    Name:{' '}
+                    <span className="font-mono underline font-medium">
+                      {otherIsolationFormatted && otherIsolationFormatted !== '—' ? otherIsolationFormatted : '______________________'}
+                    </span>
+                  </div>
+                  <div>
+                    Signature:{' '}
+                    <span className={`font-mono underline ${sectionHIsolation.other.isSigned ? 'font-bold text-[8px] text-emerald-800' : ''}`}>
+                      {sectionHIsolation.other.isSigned ? '[DIGITALLY ISOLATED / APPROVED]' : '__________________________'}
+                    </span>
+                  </div>
+                  <div>
+                    Date:{' '}
+                    <span className="font-mono underline">
+                      {sectionHIsolation.other.date || '_____/_____/________'}
+                    </span>{' '}
+                    At:{' '}
+                    <span className="font-mono underline">
+                      {sectionHIsolation.other.time || '______'}
+                    </span>{' '}
+                    Hrs
+                  </div>
                 </div>
               </div>
             </div>
@@ -945,8 +1145,9 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
         </div>
 
         {/* Page Footer */}
-        <div className="text-right text-[8px] font-mono text-slate-500 pt-1 border-t border-black/40 mt-1">
-          HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited Dahej · Page 2 of 2
+        <div className="flex justify-between items-center text-[8px] font-mono text-slate-600 pt-1 border-t border-black/40 mt-1">
+          <span>Work Permit No.: <strong className="text-black">{permitNo}</strong> · Plant {permit?.Werks || '1002'}</span>
+          <span>HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited · Page 2 of {includeReverseSide ? '4' : '2'}</span>
         </div>
       </div>
 
@@ -956,7 +1157,7 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
       {includeReverseSide && (
         <>
           {/* PAGE 3 (PDF PAGE 57): APPROVERS, AREA OPERATOR, CLOSURE, TOOLBOX MUSTER, RENEWALS */}
-          <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[265mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[265mm] print:h-auto print:shadow-none print:border-2 print:border-black">
+          <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[283mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[283mm] print:h-auto print:shadow-none print:border-2 print:border-black">
             <div>
               {/* Header */}
               <div className="flex justify-between items-center text-[10px] font-bold border-b border-black pb-0.5 mb-1.5">
@@ -1167,13 +1368,14 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
               </div>
             </div>
 
-            <div className="text-right text-[8px] font-mono text-slate-500 pt-1 border-t border-black/40 mt-1">
-              HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited Dahej · Page 3 of 4
+            <div className="flex justify-between items-center text-[8px] font-mono text-slate-600 pt-1 border-t border-black/40 mt-1">
+              <span>Work Permit No.: <strong className="text-black">{permitNo}</strong> · Plant {permit?.Werks || '1002'}</span>
+              <span>HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited · Page 3 of 4</span>
             </div>
           </div>
 
           {/* PAGE 4 (PDF PAGE 58): TEMPORARY TRIAL, GAS TEST LOG, CONFINED SPACE ENTRY */}
-          <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[265mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[265mm] print:h-auto print:shadow-none print:border-2 print:border-black">
+          <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[283mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[283mm] print:h-auto print:shadow-none print:border-2 print:border-black">
             <div>
               {/* Header */}
               <div className="flex justify-between items-center text-[10px] font-bold border-b border-black pb-0.5 mb-1.5">
@@ -1310,8 +1512,9 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
               </div>
             </div>
 
-            <div className="text-right text-[8px] font-mono text-slate-500 pt-1 border-t border-black/40 mt-1">
-              HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited Dahej · Page 4 of 4
+            <div className="flex justify-between items-center text-[8px] font-mono text-slate-600 pt-1 border-t border-black/40 mt-1">
+              <span>Work Permit No.: <strong className="text-black">{permitNo}</strong> · Plant {permit?.Werks || '1002'}</span>
+              <span>HSE/SAF/02 Rev-08 · Gujarat Fluorochemicals Limited · Page 4 of 4</span>
             </div>
           </div>
 
@@ -1319,7 +1522,7 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
           {/* PAGE 5 (ANNEXURE-V-A): EXTENDED CREW MUSTER CONTINUATION SHEET */}
           {/* ========================================================================= */}
           {(permit?._Worker?.length || 0) > 12 && (
-            <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[265mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[265mm] print:h-auto print:shadow-none print:border-2 print:border-black">
+            <div className="print-page border-2 border-black p-3 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[283mm] mb-6 shadow-xl print:m-0 print:p-2 print:max-w-none print:w-full print:min-h-[283mm] print:h-auto print:shadow-none print:border-2 print:border-black">
               <div>
                 {/* Header */}
                 <div className="flex justify-between items-center text-[10px] font-bold border-b border-black pb-0.5 mb-2">
@@ -1368,8 +1571,9 @@ export const PermitAnnexPrintView: React.FC<PermitAnnexPrintViewProps> = ({
                 </div>
               </div>
 
-              <div className="text-right text-[8px] font-mono text-slate-500 pt-1 border-t border-black/40 mt-1">
-                HSE/SAF/02 Rev-08 · Annexure-V-A Crew Muster Continuation · Gujarat Fluorochemicals Limited Dahej
+              <div className="flex justify-between items-center text-[8px] font-mono text-slate-600 pt-1 border-t border-black/40 mt-1">
+                <span>Work Permit No.: <strong className="text-black">{permitNo}</strong> · Extended Crew Muster</span>
+                <span>HSE/SAF/02 Rev-08 · Annexure-V-A · Gujarat Fluorochemicals Limited</span>
               </div>
             </div>
           )}

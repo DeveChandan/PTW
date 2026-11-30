@@ -257,6 +257,17 @@ test('sitePermitApi.list queue filters exclude non-relevant closed and cancelled
     });
     const exFilter = normalize(capturedFilters[3]);
     assert.ok(exFilter.includes("Status ne 'CLSD' and Status ne 'CLOS' and Status ne 'CANC'"), 'Explicit excludeClosed added');
+
+    // 5. Area Operator Awaiting queue (PENDING_CLEARANCE) strictly targets ACCP only
+    await sitePermitApi.list({
+      plant: '1002',
+      status: 'PENDING_CLEARANCE',
+    });
+    const pendingClearanceFilter = normalize(capturedFilters[capturedFilters.length - 1]);
+    assert.ok(pendingClearanceFilter.includes("Status eq 'ACCP'"), 'PENDING_CLEARANCE strictly filters ACCP');
+    assert.equal(pendingClearanceFilter.includes("'APPR'"), false, 'PENDING_CLEARANCE must not include APPR');
+    assert.equal(pendingClearanceFilter.includes("'ISSU'"), false, 'PENDING_CLEARANCE must not include ISSU');
+    assert.equal(pendingClearanceFilter.includes("'ISSD'"), false, 'PENDING_CLEARANCE must not include ISSD');
   } finally {
     odataClient.get = originalGet;
   }

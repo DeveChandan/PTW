@@ -266,6 +266,19 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
   const submissionLock = useRef(false);
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
 
+  // Close isolation modals on Escape key
+  useEffect(() => {
+    if (!showEditModal && !normalizingItem) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (normalizingItem && !isNormalizing) setNormalizingItem(null);
+        else if (showEditModal && !isSavingEdit) setShowEditModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showEditModal, normalizingItem, isNormalizing, isSavingEdit]);
+
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const handleOpenEdit = async (iso: SapIsolationHeader) => {
@@ -3134,8 +3147,18 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
       {saveUncertain && <p role="alert" className="rounded border border-amber-300 bg-amber-50 p-4 text-sm">SAP save outcome is unconfirmed. Check existing certificates and audit in SAP before another save.</p>}
       {/* MODE / MODAL: EDIT CERTIFICATE & LINK PERMIT */}
       {showEditModal && editingIso && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingEdit) setShowEditModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full max-h-[92vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-slate-200/90 bg-gradient-to-r from-slate-50 via-sky-50/20 to-white flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
@@ -3339,8 +3362,18 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
 
       {/* De-Isolation & Point Normalization Modal (Bound Action: Item(IsolationNo=...,ItemNo=...)/normalizeItem) */}
       {normalizingItem && selectedIso && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isNormalizing) setNormalizingItem(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-teal-200/90 bg-gradient-to-r from-teal-700 via-teal-800 to-emerald-800 text-white flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">

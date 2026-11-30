@@ -3,6 +3,7 @@ import { ODATA_ENTITIES, ODATA_ACTIONS, buildODataQuery } from '../odataEndpoint
 import { ApprovalRecord, PermitApproval, PermitHeader } from '../../types/ptw.types';
 import { ODataCollectionResponse } from '../../types/odata.types';
 import { getRequiredApproversForPermit, TimeBandId } from '../../ptw/approvalMatrix';
+import { notifyPermitMutated } from './permitCacheInvalidator';
 
 function getNowDateAndTime(): { date: string; time: string } {
   const now = new Date();
@@ -386,6 +387,7 @@ export const permitApproverApi = {
       Comments: params.comments || ''
     };
     const response = await odataClient.post(ODATA_ACTIONS.APPROVE, payload);
+    notifyPermitMutated(params.permitNo);
     return response.data;
   },
 
@@ -400,6 +402,7 @@ export const permitApproverApi = {
       Reason: params.reason || ''
     };
     const response = await odataClient.post(ODATA_ACTIONS.REJECT, payload);
+    notifyPermitMutated(params.permitNo);
     return response.data;
   },
 
@@ -414,6 +417,7 @@ export const permitApproverApi = {
       Comments: params.comments || ''
     };
     const response = await odataClient.post(ODATA_ACTIONS.ACCEPT_PERMIT, payload);
+    notifyPermitMutated(params.permitNo);
     return response.data;
   },
 
@@ -428,6 +432,7 @@ export const permitApproverApi = {
       Reason: params.reason || ''
     };
     const response = await odataClient.post(ODATA_ACTIONS.REJECT_ACCEPTOR, payload);
+    notifyPermitMutated(params.permitNo);
     return response.data;
   },
 
@@ -456,6 +461,7 @@ export const permitApproverApi = {
       Comments: params.comments || ''
     };
     const response = await odataClient.post(ODATA_ACTIONS.COMPLETE_AREA_OPERATOR, payload);
+    notifyPermitMutated(params.permitNo);
     return response.data;
   },
 
@@ -470,6 +476,7 @@ export const permitApproverApi = {
       Reason: params.reason || ''
     };
     const response = await odataClient.post(ODATA_ACTIONS.REJECT_AREA_OPERATOR, payload);
+    notifyPermitMutated(params.permitNo);
     return response.data;
   },
 
@@ -610,6 +617,7 @@ export const permitApproverApi = {
     };
 
     const response = await odataClient.post<ApprovalRecord>(ODATA_ENTITIES.APPROVAL, payload);
+    notifyPermitMutated(finalPermitNo);
     return response.data;
   },
 

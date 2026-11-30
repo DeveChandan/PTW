@@ -5,6 +5,7 @@ import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/s
 import { permitClosureApi } from '../../core/api/modules/permitClosure.api';
 import { PermitClosureModal } from './PermitClosureModal';
 import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 
 export interface PermitClosureWorkspaceProps {
@@ -58,7 +59,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
   }, [userRoles]);
 
   const [activeTab, setActiveTab] = useState<ClosureTab>(defaultTab);
-  const [plant, setPlant] = useState<string>(user?.plant || '1002');
+  const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [loading, setLoading] = useState<boolean>(false);
   const [permits, setPermits] = useState<PermitInfoRecord[]>([]);
@@ -337,9 +338,11 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
               onChange={(e) => setPlant(e.target.value)}
               className="font-bold text-slate-700 bg-transparent outline-none cursor-pointer"
             >
-              <option value="1002">1002 - Dahej</option>
-              <option value="1001">1001 - Corporate</option>
-              <option value="1003">1003 - Plant 3</option>
+              {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 

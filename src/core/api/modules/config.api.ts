@@ -37,12 +37,12 @@ export const FALLBACK_CONFIG_DATA: Record<ConfigType, SapConfigRecord[]> = {
     { Config_Type: 'PPE', Config_Code: 'WELDGOGG', Config_Desc: 'WELDING OR CUTTING GOGGLES', Parent_Code: 'GENERAL', Active: 'X' }
   ],
   SHIFT: [
-    { Config_Type: 'SHIFT', Config_Code: 'A', Config_Desc: 'SHIFT A', Parent_Code: '', Active: 'X' },
-    { Config_Type: 'SHIFT', Config_Code: 'B', Config_Desc: 'SHIFT B', Parent_Code: '', Active: 'X' },
-    { Config_Type: 'SHIFT', Config_Code: 'C', Config_Desc: 'SHIFT C', Parent_Code: '', Active: 'X' },
-    { Config_Type: 'SHIFT', Config_Code: 'EXTENDED DAY', Config_Desc: 'EXTENDED DAY', Parent_Code: '', Active: 'X' },
-    { Config_Type: 'SHIFT', Config_Code: 'EXTENDED NIGHT', Config_Desc: 'EXTENDED NIGHT', Parent_Code: '', Active: 'X' },
-    { Config_Type: 'SHIFT', Config_Code: 'G', Config_Desc: 'SHIFT GENERAL', Parent_Code: '', Active: 'X' }
+    { Config_Type: 'SHIFT', Config_Code: 'G', Config_Desc: 'SHIFT GENERAL', Parent_Code: '', Active: 'X', SortOrder: 1 },
+    { Config_Type: 'SHIFT', Config_Code: 'A', Config_Desc: 'SHIFT A', Parent_Code: '', Active: 'X', SortOrder: 2 },
+    { Config_Type: 'SHIFT', Config_Code: 'B', Config_Desc: 'SHIFT B', Parent_Code: '', Active: 'X', SortOrder: 3 },
+    { Config_Type: 'SHIFT', Config_Code: 'C', Config_Desc: 'SHIFT C', Parent_Code: '', Active: 'X', SortOrder: 4 },
+    { Config_Type: 'SHIFT', Config_Code: 'EXTENDED DAY', Config_Desc: 'EXTENDED DAY', Parent_Code: '', Active: 'X', SortOrder: 5 },
+    { Config_Type: 'SHIFT', Config_Code: 'EXTENDED NIGHT', Config_Desc: 'EXTENDED NIGHT', Parent_Code: '', Active: 'X', SortOrder: 6 }
   ],
   PERMIT_TYPE: [
     { Config_Type: 'PERMIT_TYPE', Config_Code: 'COLD', Config_Desc: 'COLD WORK', Parent_Code: '', Active: 'X' },
@@ -234,18 +234,24 @@ class ConfigApiService {
 
   /**
    * Fetches configuration records directly from SAP S/4HANA OData V4 service.
-   * Performs live HTTP GET: Config?$filter=Config_Type eq '{type}'
+   * Performs live HTTP GET: Config?$filter=Config_Type eq '{type}' (with optional $orderby)
    * Falls back to offline payload if the server is unreachable.
    */
-  public async fetchConfigByType(type: ConfigType, forceRefresh = false): Promise<SapConfigRecord[]> {
-    if (!forceRefresh && this.cache.has(type)) {
-      return this.cache.get(type)!;
+  public async fetchConfigByType(
+    type: ConfigType,
+    forceRefresh = false,
+    orderBy?: string
+  ): Promise<SapConfigRecord[]> {
+    const cacheKey = orderBy ? `${type}::${orderBy}` : type;
+    if (!forceRefresh && this.cache.has(cacheKey)) {
+      return this.cache.get(cacheKey)!;
     }
 
     try {
       // Live HTTP GET call to SAP Gateway endpoint
       const filter = encodeURIComponent(`Config_Type eq '${type}'`);
-      const response = await odataClient.get<SapConfigResponse>(`Config?$filter=${filter}`);
+      const orderByParam = orderBy ? `&$orderby=${encodeURIComponent(orderBy)}` : '';
+      const response = await odataClient.get<SapConfigResponse>(`Config?$filter=${filter}${orderByParam}`);
       
       const records = response.data?.value || [];
       // Some config records have Active='X' while others (e.g. DEPARTMENT) have Active=''
@@ -255,7 +261,7 @@ class ConfigApiService {
         : records.filter(item => item.Active !== 'N' && item.Active !== '0' && item.Active !== 'FALSE');
 
       if (activeRecords.length > 0) {
-        this.cache.set(type, activeRecords);
+        this.cache.set(cacheKey, activeRecords);
         return activeRecords;
       }
 
@@ -263,13 +269,13 @@ class ConfigApiService {
       if (!import.meta.env.DEV) return [];
       // Development-only reference data
       const fallback = FALLBACK_CONFIG_DATA[type] || [];
-      this.cache.set(type, fallback);
+      this.cache.set(cacheKey, fallback);
       return fallback;
     } catch (error) {
       if (!import.meta.env.DEV) { console.warn('[ConfigApi] SAP configuration unavailable.'); return []; }
       console.warn(`[ConfigApi] Live fetch for Config_Type='${type}' failed, using fallback data. Reason:`, error);
       const fallback = FALLBACK_CONFIG_DATA[type] || [];
-      this.cache.set(type, fallback);
+      this.cache.set(cacheKey, fallback);
       return fallback;
     }
   }
@@ -279,7 +285,7 @@ class ConfigApiService {
   }
 
   public async fetchShiftConfig(forceRefresh = false): Promise<SapConfigRecord[]> {
-    return this.fetchConfigByType('SHIFT', forceRefresh);
+    return this.fetchConfigByType('SHIFT', forceRefresh, 'SortOrder asc');
   }
 
   public async fetchPermitTypeConfig(forceRefresh = false): Promise<SapConfigRecord[]> {

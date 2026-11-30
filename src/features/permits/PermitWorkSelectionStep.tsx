@@ -12,6 +12,14 @@ import {
 } from '../../core/api/modules/permitWorkLookup.api';
 import { SectionCard } from '../../shared/components/SectionCard';
 import { toast } from '../../shared/context/ToastContext';
+import {
+  countActiveWorkFilters,
+  defaultWorkReferenceFilters,
+  extractWorkReferenceFacets,
+  filterAndSortWorkReferences,
+  type WorkReferenceFilterState,
+  type WorkSortOption
+} from '../../core/ptw/workReferenceFilters';
 
 const SOURCES: { id: WorkSource; title: string; share: string; description: string; icon: string }[] = [
   {
@@ -63,7 +71,7 @@ function defaultSearchDateRange(): { fromDate: string; toDate: string } {
   };
 }
 
-type SortOption = 'plant-asc' | 'plant-desc' | 'date-desc' | 'date-asc' | 'priority' | 'reference';
+type SortOption = WorkSortOption;
 
 export const PermitWorkSelectionStep: React.FC<Props> = ({
   selection,
@@ -86,14 +94,17 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
   const [searched, setSearched] = useState(Boolean(selection));
   const [error, setError] = useState<string | null>(null);
 
-  // Client-side plant and type/category sorting & filtering
-  const [selectedPlant, setSelectedPlant] = useState<string>('all');
-  const [selectedTypeCategory, setSelectedTypeCategory] = useState<string>('all');
+  // Client-side plant, work center, area, date, priority, type/category filtering & sorting
+  const [resultFilters, setResultFilters] = useState<WorkReferenceFilterState>(defaultWorkReferenceFilters);
   const [sortBy, setSortBy] = useState<SortOption>('plant-asc');
 
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => () => request.current?.abort(), []);
+
+  const resetResultFilters = () => {
+    setResultFilters(defaultWorkReferenceFilters());
+  };
 
   const invalidate = () => {
     request.current?.abort();
@@ -103,6 +114,7 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
     setRows([]);
     setSearched(false);
     setError(null);
+    resetResultFilters();
     onInvalidate();
   };
 
@@ -237,75 +249,15 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
     onSelectTemplate?.();
   };
 
-  // Extract distinct plants from API payload
-  const distinctPlants = useMemo(() => {
-    const plants = new Set<string>();
-    rows.forEach((r) => {
-      if (r.Plant) plants.add(r.Plant.trim());
-    });
-    return Array.from(plants).sort();
-  }, [rows]);
+  // Extract dynamic filter facets from API payload
+  const facets = useMemo(() => extractWorkReferenceFacets(rows), [rows]);
+  const activeFilterCount = useMemo(() => countActiveWorkFilters(resultFilters), [resultFilters]);
 
-  // Extract distinct Type & Category pairs from API payload
-  const distinctTypeCategories = useMemo(() => {
-    const map = new Map<string, { orderNotifType: string; workCategory: string; count: number }>();
-    rows.forEach((r) => {
-      const type = r.OrderNotifType || 'Unknown Type';
-      const cat = r.WorkCategory || 'General';
-      const key = `${type}__${cat}`;
-      const existing = map.get(key);
-      if (existing) {
-        existing.count++;
-      } else {
-        map.set(key, { orderNotifType: type, workCategory: cat, count: 1 });
-      }
-    });
-    return Array.from(map.entries()).map(([key, data]) => ({ key, ...data }));
-  }, [rows]);
-
-  // Filter and sort rows plant-wise & criteria-wise after receiving API payload
-  const processedRows = useMemo(() => {
-    let list = [...rows];
-
-    // Filter by plant
-    if (selectedPlant !== 'all') {
-      list = list.filter((r) => r.Plant === selectedPlant);
-    }
-
-    // Filter by type & category
-    if (selectedTypeCategory !== 'all') {
-      list = list.filter((r) => `${r.OrderNotifType || 'Unknown Type'}__${r.WorkCategory || 'General'}` === selectedTypeCategory);
-    }
-
-    // Sort rows (plant-wise specific sorting)
-    list.sort((a, b) => {
-      if (sortBy === 'plant-asc') {
-        const cmp = (a.Plant || '').localeCompare(b.Plant || '');
-        if (cmp !== 0) return cmp;
-        return (b.WorkDate || '').localeCompare(a.WorkDate || '');
-      }
-      if (sortBy === 'plant-desc') {
-        const cmp = (b.Plant || '').localeCompare(a.Plant || '');
-        if (cmp !== 0) return cmp;
-        return (b.WorkDate || '').localeCompare(a.WorkDate || '');
-      }
-      if (sortBy === 'date-desc') {
-        return (b.WorkDate || '').localeCompare(a.WorkDate || '');
-      }
-      if (sortBy === 'date-asc') {
-        return (a.WorkDate || '').localeCompare(b.WorkDate || '');
-      }
-      if (sortBy === 'priority') {
-        return (a.Priority || '9').localeCompare(b.Priority || '9');
-      }
-      if (sortBy === 'reference') {
-        return (a.ReferenceId || '').localeCompare(b.ReferenceId || '');
-      }
-      return 0;
-    });
-
-    return list;
-  }, [rows, selectedPlant, selectedTypeCategory, sortBy]);
+  // Filter and sort rows across all criteria after receiving API payload
+  const processedRows = useMemo(
+    () => filterAndSortWorkReferences(rows, resultFilters, sortBy),
+    [rows, resultFilters, sortBy]
+  );
 
   // Group processed rows by Type & Category for UI display
   const groupedRows = useMemo(() => {
@@ -452,8 +404,7 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
                           invalidate();
                           setSource(item.id);
                           setOrderType(item.id === 'shutdown' ? 'PM03' : '');
-                          setSelectedPlant('all');
-                          setSelectedTypeCategory('all');
+                          resetResultFilters();
                           void executeSearch(item.id, referenceIdFilter, fromDate, toDate, allDates, item.id === 'shutdown' ? 'PM03' : '');
                         }}
                         className="accent-[#006398] cursor-pointer"
@@ -723,110 +674,253 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
               </span>
             }
           >
-            {/* Toolbar: Plant Sorting & Filtering + Type/Category Chips */}
+            {/* Toolbar: Keyword Search, Sort, Plant, Work Center, Area, Date, Priority & Type/Category Filters */}
             <div className="space-y-3 mb-4 pb-3 border-b border-slate-200/80">
-              {/* Plant Wise Specific Sorting & Filter Controls */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/90 p-3 rounded-xl border border-slate-200/70">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                    <span className="material-symbols-outlined text-[16px] text-[#006398]">factory</span>
-                    <span>Plant Filter:</span>
+              {/* Row 1: Instant Keyword Search + Sort + Reset Filters */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[220px]">
+                  <span className="material-symbols-outlined text-[17px] text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                    search
+                  </span>
+                  <input
+                    id="input-work-ref-quick-search"
+                    type="text"
+                    value={resultFilters.keyword}
+                    onChange={(e) => setResultFilters((prev) => ({ ...prev, keyword: e.target.value }))}
+                    placeholder="Quick filter by order/notif #, description, work center, area, equipment..."
+                    className="ptw-input pl-9 pr-8 py-1.5 text-xs bg-white"
+                    aria-label="Quick filter matching work references"
+                  />
+                  {resultFilters.keyword && (
+                    <button
+                      type="button"
+                      onClick={() => setResultFilters((prev) => ({ ...prev, keyword: '' }))}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label="Clear quick filter"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">close</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor="select-plant-sort" className="text-xs font-semibold text-slate-600 flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[15px] text-slate-500">sort</span>
+                      <span>Sort:</span>
+                    </label>
+                    <select
+                      id="select-plant-sort"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortOption)}
+                      className="ptw-select text-xs py-1.5 font-sans"
+                    >
+                      <option value="plant-asc">Plant (Ascending: 1001 → 1003)</option>
+                      <option value="plant-desc">Plant (Descending: 1003 → 1001)</option>
+                      <option value="date-desc">Date (Newest First)</option>
+                      <option value="date-asc">Date (Oldest First)</option>
+                      <option value="work-center">Work Center (A → Z)</option>
+                      <option value="priority">Priority (Highest First)</option>
+                      <option value="reference">Reference ID</option>
+                    </select>
+                  </div>
+
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetResultFilters}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">filter_alt_off</span>
+                      <span>Clear Filters ({activeFilterCount})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 2: Faceted Filter Controls (Work Center, Work Date, Area / Unit, Priority) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 bg-slate-50/90 p-3 rounded-xl border border-slate-200/70">
+                <div>
+                  <label htmlFor="filter-work-center" className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
+                    <span className="material-symbols-outlined text-[14px] text-[#006398]">settings</span>
+                    <span>Work Center</span>
+                  </label>
+                  <select
+                    id="filter-work-center"
+                    value={resultFilters.workCenter}
+                    onChange={(e) => setResultFilters((prev) => ({ ...prev, workCenter: e.target.value }))}
+                    className="ptw-select text-xs py-1.5 w-full bg-white"
+                  >
+                    <option value="all">All Work Centers ({rows.length})</option>
+                    {facets.workCenters.map((wc) => (
+                      <option key={wc.value} value={wc.value}>
+                        {wc.label} ({wc.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="filter-work-date" className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
+                    <span className="material-symbols-outlined text-[14px] text-[#006398]">event</span>
+                    <span>Work Date</span>
+                  </label>
+                  <select
+                    id="filter-work-date"
+                    value={resultFilters.dateFilter}
+                    onChange={(e) => setResultFilters((prev) => ({ ...prev, dateFilter: e.target.value }))}
+                    className="ptw-select text-xs py-1.5 w-full bg-white font-mono"
+                  >
+                    <option value="all">All Dates ({rows.length})</option>
+                    <option value="today">Today</option>
+                    <option value="last-2-days">Last 2 Days</option>
+                    <option value="last-7-days">Last 7 Days</option>
+                    {facets.dates.map((d) => (
+                      <option key={d.date} value={d.date}>
+                        {d.date} ({d.count})
+                      </option>
+                    ))}
+                    {facets.hasUndated && <option value="no-date">No Date</option>}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="filter-work-area" className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
+                    <span className="material-symbols-outlined text-[14px] text-[#006398]">pin_drop</span>
+                    <span>Area / Location</span>
+                  </label>
+                  <select
+                    id="filter-work-area"
+                    value={resultFilters.area}
+                    onChange={(e) => setResultFilters((prev) => ({ ...prev, area: e.target.value }))}
+                    className="ptw-select text-xs py-1.5 w-full bg-white"
+                  >
+                    <option value="all">All Areas ({rows.length})</option>
+                    {facets.areas.map((a) => (
+                      <option key={a.value} value={a.value}>
+                        {a.label} ({a.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="filter-work-priority" className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
+                    <span className="material-symbols-outlined text-[14px] text-[#006398]">flag</span>
+                    <span>Priority</span>
+                  </label>
+                  <select
+                    id="filter-work-priority"
+                    value={resultFilters.priority}
+                    onChange={(e) => setResultFilters((prev) => ({ ...prev, priority: e.target.value }))}
+                    className="ptw-select text-xs py-1.5 w-full bg-white"
+                  >
+                    <option value="all">All Priorities ({rows.length})</option>
+                    {facets.priorities.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label} ({p.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Row 3: Plant Pills & Type/Category Filter Chips */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-0.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mr-0.5">
+                    <span className="material-symbols-outlined text-[14px] text-[#006398]">factory</span>
+                    <span>Plant:</span>
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSelectedPlant('all')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                      selectedPlant === 'all'
+                    onClick={() => setResultFilters((prev) => ({ ...prev, plant: 'all' }))}
+                    className={`px-2.5 py-0.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      resultFilters.plant === 'all'
                         ? 'bg-[#006398] text-white shadow-2xs'
                         : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
                     }`}
                   >
                     All Plants ({rows.length})
                   </button>
-                  {distinctPlants.map((plant) => {
-                    const count = rows.filter((r) => r.Plant === plant).length;
-                    const isSelected = selectedPlant === plant;
+                  {facets.plants.map((plant) => {
+                    const isSelected = resultFilters.plant === plant.value;
                     return (
                       <button
-                        key={plant}
+                        key={plant.value}
                         type="button"
-                        onClick={() => setSelectedPlant(plant)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                        onClick={() => setResultFilters((prev) => ({ ...prev, plant: plant.value }))}
+                        className={`px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
                           isSelected
                             ? 'bg-[#006398] text-white shadow-2xs'
                             : 'bg-white text-slate-700 border border-slate-200 hover:border-[#006398]/50'
                         }`}
                       >
-                        Plant {plant} ({count})
+                        {plant.label} ({plant.count})
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <label htmlFor="select-plant-sort" className="text-xs font-semibold text-slate-600 flex items-center gap-1">
-                    <span className="material-symbols-outlined text-[15px] text-slate-500">sort</span>
-                    <span>Sort:</span>
-                  </label>
-                  <select
-                    id="select-plant-sort"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortOption)}
-                    className="ptw-select text-xs py-1.5 font-sans"
-                  >
-                    <option value="plant-asc">Plant (Ascending: 1001 → 1003)</option>
-                    <option value="plant-desc">Plant (Descending: 1003 → 1001)</option>
-                    <option value="date-desc">Date (Newest First)</option>
-                    <option value="date-asc">Date (Oldest First)</option>
-                    <option value="priority">Priority (Highest First)</option>
-                    <option value="reference">Reference ID</option>
-                  </select>
-                </div>
+                {facets.typeCategories.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mr-0.5">
+                      <span className="material-symbols-outlined text-[14px]">category</span>
+                      <span>Type:</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setResultFilters((prev) => ({ ...prev, typeCategory: 'all' }))}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                        resultFilters.typeCategory === 'all'
+                          ? 'bg-slate-800 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      All Types
+                    </button>
+                    {facets.typeCategories.map((tc) => {
+                      const isSelected = resultFilters.typeCategory === tc.key;
+                      return (
+                        <button
+                          key={tc.key}
+                          type="button"
+                          onClick={() => setResultFilters((prev) => ({ ...prev, typeCategory: tc.key }))}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-indigo-700 text-white shadow-2xs'
+                              : 'bg-indigo-50 text-indigo-800 border border-indigo-200/80 hover:bg-indigo-100'
+                          }`}
+                        >
+                          <span className="font-mono font-bold">{tc.orderNotifType}</span>
+                          <span>·</span>
+                          <span>{tc.workCategory}</span>
+                          <span className="font-mono text-[10px] opacity-80">({tc.count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-
-              {/* Group Type Wise & Category Wise Filter Pills */}
-              {distinctTypeCategories.length > 1 && (
-                <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                  <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mr-1">
-                    <span className="material-symbols-outlined text-[14px]">category</span>
-                    <span>Type & Category:</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTypeCategory('all')}
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
-                      selectedTypeCategory === 'all'
-                        ? 'bg-slate-800 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    All Types & Categories
-                  </button>
-                  {distinctTypeCategories.map((tc) => {
-                    const isSelected = selectedTypeCategory === tc.key;
-                    return (
-                      <button
-                        key={tc.key}
-                        type="button"
-                        onClick={() => setSelectedTypeCategory(tc.key)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-indigo-700 text-white shadow-2xs'
-                            : 'bg-indigo-50 text-indigo-800 border border-indigo-200/80 hover:bg-indigo-100'
-                        }`}
-                      >
-                        <span className="font-mono font-bold">{tc.orderNotifType}</span>
-                        <span>·</span>
-                        <span>{tc.workCategory}</span>
-                        <span className="font-mono text-[10px] opacity-80">({tc.count})</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </div>
 
-            {/* Grouped Work References List */}
+            {processedRows.length === 0 ? (
+              <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70">
+                <span className="material-symbols-outlined text-[30px] text-slate-400 mb-1.5">filter_list_off</span>
+                <p className="text-xs sm:text-sm font-bold text-slate-700">No work references match the active filters</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Adjust Work Center, Date, Area, Priority, Type, or keyword criteria, or reset filters to view all {rows.length} results.
+                </p>
+                <button
+                  type="button"
+                  onClick={resetResultFilters}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#006398] hover:bg-[#004f7a] text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[15px]">restart_alt</span>
+                  <span>Reset All Filters</span>
+                </button>
+              </div>
+            ) : (
             <fieldset className="space-y-4">
               <legend className="sr-only">Select a work reference</legend>
               {groupedRows.map((group) => (
@@ -946,6 +1040,7 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
                 </div>
               ))}
             </fieldset>
+            )}
           </SectionCard>
         )}
       </div>

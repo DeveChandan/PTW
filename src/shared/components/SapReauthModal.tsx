@@ -25,8 +25,8 @@ export const SapReauthModal: React.FC<SapReauthModalProps> = ({
 
   if (!import.meta.env.DEV) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60">
-        <section className="bg-white rounded-2xl p-8 max-w-md space-y-4" role="dialog" aria-modal="true" aria-label="SAP session verification">
+      <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <section className="bg-white rounded-2xl p-8 max-w-md space-y-4 shadow-2xl border border-slate-200" role="dialog" aria-modal="true" aria-label="SAP session verification">
           <h2 className="text-xl font-bold">Verify your SAP session</h2>
           <p>Return to SAP Fiori and sign in if requested. Then retry here.</p>
           {externalError && <p role="alert">{externalError}</p>}
@@ -58,14 +58,19 @@ export const SapReauthModal: React.FC<SapReauthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sap-reauth-title"
+      className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn"
+    >
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200/80 max-w-md w-full overflow-hidden p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-4">
           <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600">
             <span className="material-symbols-outlined text-[28px]">lock_clock</span>
           </div>
           <div>
-            <h3 className="font-bold text-slate-800 text-lg">SAP Session Expired</h3>
+            <h3 id="sap-reauth-title" className="font-bold text-slate-800 text-lg">SAP Session Expired</h3>
             <p className="text-xs text-slate-500">
               Re-authenticate to preserve all in-progress changes without losing your place.
             </p>

@@ -158,6 +158,15 @@ export const PermitChecklistModal: React.FC<PermitChecklistModalProps> = ({
     onSave(result);
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !items || items.length === 0) return null;
 
   return (
@@ -166,8 +175,14 @@ export const PermitChecklistModal: React.FC<PermitChecklistModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="checklist-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="bg-white w-full max-w-5xl rounded-3xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.35),0_0_0_1px_rgba(15,23,42,0.08)] border border-slate-200/90 flex flex-col max-h-[85vh] overflow-hidden my-auto">
+      <div
+        className="bg-white w-full max-w-5xl rounded-3xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.35),0_0_0_1px_rgba(15,23,42,0.08)] border border-slate-200/90 flex flex-col max-h-[85vh] overflow-hidden my-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* MODAL HEADER with Light Tint */}
         <div className="px-6 sm:px-8 py-5 sm:py-6 border-b border-slate-200/80 bg-gradient-to-r from-sky-50/90 via-blue-50/30 to-white/95 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">

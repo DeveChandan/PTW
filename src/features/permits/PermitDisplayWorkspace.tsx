@@ -7,6 +7,7 @@ import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/s
 import { permitApproverApi, getNextApprovalStep, getActiveCycleApprovals } from '../../core/api/modules/permitApprover.api';
 import { getRequiredApproversForPermit, getTimeBand } from '../../core/ptw/approvalMatrix';
 import { PERMIT_CATEGORIES, PROCEDURE } from '../../core/ptw/siteProcedure';
+import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { PrerequisitePanel } from './PrerequisitePanel';
 import { SectionCard } from '../../shared/components/SectionCard';
 import { AttachmentManager } from '../../shared/components/AttachmentManager';
@@ -62,6 +63,64 @@ type TabType =
   | 'renewals_audit'
   | 'attachments';
 
+/**
+ * Matches a permit record against a User ID / person query across creator and clearance signers.
+ */
+export function matchesPermitUserIdFilter(permit: PermitInfoRecord, rawUserQuery: string): boolean {
+  const q = (rawUserQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  const fields = [
+    permit.Ernam,
+    permit.PermitIssuer,
+    permit.Aenam,
+    permit.VerifiedBy,
+    permit.ApprovedBy,
+    permit.IssuedBy,
+  ];
+  return fields.some((val) => typeof val === 'string' && val.toLowerCase().includes(q));
+}
+
+/**
+ * Extracts distinct SAP User IDs seen in permit creators (putting the current user first).
+ */
+export function extractDistinctPermitUserIds(permits: PermitInfoRecord[], currentUserId?: string): string[] {
+  const seen = new Set<string>();
+  const addId = (raw?: string) => {
+    const clean = (raw || '').trim().toUpperCase();
+    if (clean && clean !== 'SAP' && clean !== '—') seen.add(clean);
+  };
+  addId(currentUserId);
+  for (const p of permits) {
+    addId(p.Ernam);
+  }
+  return Array.from(seen);
+}
+
+export interface RegisterFilterSnapshot {
+  statusFilter: string;
+  categoryFilter: string;
+  levelFilter: string;
+  dateFrom: string;
+  dateTo: string;
+  userIdFilter: string;
+  search?: string;
+  tableQuery?: string;
+}
+
+/**
+ * Counts how many register filter facets are currently constrained.
+ */
+export function countActiveRegisterFilters(snapshot: RegisterFilterSnapshot): number {
+  let count = 0;
+  if (snapshot.statusFilter && snapshot.statusFilter !== 'ALL') count += 1;
+  if (snapshot.categoryFilter && snapshot.categoryFilter !== 'ALL') count += 1;
+  if (snapshot.levelFilter && snapshot.levelFilter !== 'ALL') count += 1;
+  if (snapshot.dateFrom || snapshot.dateTo) count += 1;
+  if ((snapshot.userIdFilter || '').trim()) count += 1;
+  if ((snapshot.search || snapshot.tableQuery || '').trim()) count += 1;
+  return count;
+}
+
 export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
   user,
   onBack,
@@ -73,8 +132,10 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
   const [activeTab, setActiveTab] = useState<TabType>('overview');
 
   // Search & Filtering State (Server-side)
-  const [plant, setPlant] = useState<string>(user?.plant || '1002');
+  const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [search, setSearch] = useState<string>('');
+  const [userIdFilter, setUserIdFilter] = useState<string>('');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [levelFilter, setLevelFilter] = useState<'ALL' | 'GAS_TEST' | 'APPROVER' | 'ACCEPTER' | 'AREA_OPERATOR'>('ALL');
@@ -775,14 +836,16 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
     void loadPlantSummary(plant, false, undefined, from, to);
   };
 
-  // Load Permit List from SAP OData V4 with count, pagination, and backend Erdat date filter
+  // Load Permit List from SAP OData V4 with count, pagination, and backend Erdat/User ID filter
   const loadPermitList = async (
     skip = 0,
     overrideCategory?: string,
     overrideStatus?: string,
     overridePageSize?: number,
     overrideDateFrom?: string,
-    overrideDateTo?: string
+    overrideDateTo?: string,
+    overridePlant?: string,
+    overrideUserId?: string
   ) => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -796,21 +859,22 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
     const effPageSize = overridePageSize !== undefined ? overridePageSize : pageSize;
     const effDateFrom = overrideDateFrom !== undefined ? overrideDateFrom : dateFrom;
     const effDateTo = overrideDateTo !== undefined ? overrideDateTo : dateTo;
+    const effPlant = overridePlant !== undefined ? overridePlant : plant;
+    const effUserId = overrideUserId !== undefined ? overrideUserId : userIdFilter;
 
     try {
-      const data = await sitePermitApi.list(
-        plant,
+      const data = await sitePermitApi.list({
+        plant: effPlant,
         search,
         skip,
-        controller.signal,
-        effCategory,
-        effStatus,
-        effPageSize,
-        undefined,
-        undefined,
-        effDateFrom,
-        effDateTo
-      );
+        signal: controller.signal,
+        type: effCategory,
+        status: effStatus,
+        top: effPageSize,
+        dateFrom: effDateFrom,
+        dateTo: effDateTo,
+        userId: effUserId
+      });
       if (!controller.signal.aborted) {
         setPermits(data);
         setTotalCount(data.totalCount);
@@ -900,15 +964,21 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
     setShowPrintModal(true);
   };
 
-  // Check if plantSummary matches the active date filter
+  // Check if plantSummary matches the active date & user filters
   const isSummaryInSyncWithDates = useMemo(() => {
-    if (!plantSummary) return false;
+    if (!plantSummary || userIdFilter.trim()) return false;
     const effFrom = dateFrom ? dateFrom.trim().slice(0, 10) : '';
     const effTo = dateTo ? dateTo.trim().slice(0, 10) : '';
     const summaryFrom = plantSummary.dateFrom ? plantSummary.dateFrom.trim().slice(0, 10) : '';
     const summaryTo = plantSummary.dateTo ? plantSummary.dateTo.trim().slice(0, 10) : '';
     return effFrom === summaryFrom && effTo === summaryTo;
-  }, [plantSummary, dateFrom, dateTo]);
+  }, [plantSummary, dateFrom, dateTo, userIdFilter]);
+
+  // Distinct SAP User IDs discovered in loaded permits (plus active signed-in user)
+  const availableUserIds = useMemo(
+    () => extractDistinctPermitUserIds(permits, user?.id),
+    [permits, user?.id]
+  );
 
   // KPI Calculations based on true plant-wide baseline with fallback
   const kpiStats = useMemo(() => {
@@ -970,7 +1040,7 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
     };
   }, [plantSummary, isSummaryInSyncWithDates, totalCount, permits]);
 
-  // Client-filtered permits for instant search-as-you-type and level filtering
+  // Client-filtered permits for instant search-as-you-type, level filtering, and User ID filtering
   const displayedPermits = useMemo(() => {
     let list = permits;
     if (levelFilter !== 'ALL') {
@@ -982,6 +1052,9 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
         if (levelFilter === 'AREA_OPERATOR') return cl.overallCurrentLevel === 'AREA_OPERATOR' || cl.areaOperator.status === 'PENDING';
         return true;
       });
+    }
+    if (userIdFilter.trim()) {
+      list = list.filter(p => matchesPermitUserIdFilter(p, userIdFilter));
     }
     const q = (tableQuery || search).toLowerCase().trim();
     if (!q) return list;
@@ -996,9 +1069,10 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
       (p.Werks && p.Werks.toLowerCase().includes(q)) ||
       (p.SupvName && p.SupvName.toLowerCase().includes(q)) ||
       (p.PermitType && p.PermitType.toLowerCase().includes(q)) ||
-      (p.Status && p.Status.toLowerCase().includes(q))
+      (p.Status && p.Status.toLowerCase().includes(q)) ||
+      matchesPermitUserIdFilter(p, q)
     );
-  }, [permits, levelFilter, tableQuery, search]);
+  }, [permits, levelFilter, userIdFilter, tableQuery, search]);
 
   // Helper: Status Badges with enhanced color depth
   const renderStatusBadge = (status: string, compact = false) => {
@@ -1097,24 +1171,36 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
     const found = PERMIT_CATEGORIES.find(c => c.code.toUpperCase() === clean || c.sapCode.toUpperCase() === clean);
     const isConf = clean === 'CONF' || clean === 'CSE';
     const isHot = clean === 'HOT';
+    const isCold = clean === 'COLD';
     const isHeight = clean === 'HGHT' || clean === 'W@H' || clean === 'HEIGHT';
     const isElec = clean === 'ELEC';
 
     let hazardBadgeClass = 'bg-slate-100 text-slate-700 border-slate-200';
-    let hazardLevel = 'STANDARD';
+    let iconContainerClass = 'bg-indigo-50/80 border-indigo-200 text-indigo-600 shadow-2xs';
+    let hazardLevel = 'SPECIAL';
+    let showRiskBadge = true;
 
     if (isConf) {
-      hazardBadgeClass = 'bg-rose-50 text-rose-800 border-rose-300 font-bold';
-      hazardLevel = 'CRITICAL HAZARD';
+      hazardBadgeClass = 'bg-rose-100/90 text-rose-800 border-rose-300 font-bold';
+      iconContainerClass = 'bg-rose-50 border-rose-300 text-rose-600 shadow-2xs';
+      hazardLevel = 'CRITICAL';
     } else if (isHot) {
-      hazardBadgeClass = 'bg-amber-50 text-amber-900 border-amber-300 font-bold';
+      hazardBadgeClass = 'bg-amber-100/90 text-amber-900 border-amber-300 font-bold';
+      iconContainerClass = 'bg-amber-50 border-amber-300 text-amber-600 shadow-2xs';
       hazardLevel = 'HIGH RISK';
     } else if (isHeight) {
-      hazardBadgeClass = 'bg-orange-50 text-orange-900 border-orange-200 font-semibold';
+      hazardBadgeClass = 'bg-orange-100/90 text-orange-900 border-orange-200 font-semibold';
+      iconContainerClass = 'bg-orange-50 border-orange-200 text-orange-600 shadow-2xs';
       hazardLevel = 'ELEVATION';
     } else if (isElec) {
-      hazardBadgeClass = 'bg-yellow-50 text-yellow-900 border-yellow-300 font-semibold';
+      hazardBadgeClass = 'bg-yellow-100/90 text-yellow-900 border-yellow-300 font-semibold';
+      iconContainerClass = 'bg-yellow-50 border-yellow-300 text-yellow-700 shadow-2xs';
       hazardLevel = 'ELECTRICAL';
+    } else if (isCold) {
+      hazardBadgeClass = 'bg-sky-100/80 text-sky-800 border-sky-200 font-semibold';
+      iconContainerClass = 'bg-sky-50 border-sky-200 text-sky-600 shadow-2xs';
+      hazardLevel = 'STANDARD';
+      showRiskBadge = false;
     }
 
     return {
@@ -1123,7 +1209,9 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
       desc: found?.desc || 'Permit Activity',
       code,
       hazardBadgeClass,
+      iconContainerClass,
       hazardLevel,
+      showRiskBadge,
       isHot,
       isConf
     };
@@ -1207,7 +1295,7 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-[1536px] px-3 sm:px-6 py-4 sm:py-5 font-sans">
+    <div className="w-full px-3 sm:px-6 lg:px-8 2xl:px-10 py-4 sm:py-5 font-sans">
       {/* ========================================================================= */}
       {/* 1. TOP APPLICATION COMMAND BAR & BREADCRUMBS */}
       {/* ========================================================================= */}
@@ -1556,377 +1644,616 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
             </button>
           </div>
 
-          {/* Modernized Unified Search & Filter Command Panel */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs space-y-4">
-            {/* Top Row: Search Input + Plant Code + Primary Actions */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void loadPermitList(0);
-                if (plant !== lastBaselinePlantRef.current || !plantSummary) void loadPlantSummary(plant);
-              }}
-              className="flex flex-col md:flex-row md:items-center gap-3"
-            >
-              {/* Search Bar with Icon and Clear Button */}
-              <div className="relative flex-1">
-                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
-                  <span className="material-symbols-outlined text-[20px]">search</span>
-                </div>
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSearch(val);
-                    setTableQuery(val);
+          {/* Modernized Compact 2-Row Search & Expandable Filter Toolbar */}
+          {(() => {
+            const activeFilterCount = countActiveRegisterFilters({
+              statusFilter,
+              categoryFilter,
+              levelFilter,
+              dateFrom,
+              dateTo,
+              userIdFilter,
+              search,
+              tableQuery,
+            });
+            const isMyPermitsActive = Boolean(
+              user?.id && userIdFilter.trim().toUpperCase() === user.id.trim().toUpperCase()
+            );
+            const resetAllRegisterFilters = () => {
+              setCategoryFilter('ALL');
+              setStatusFilter('ALL');
+              setLevelFilter('ALL');
+              setTableQuery('');
+              setSearch('');
+              setUserIdFilter('');
+              setDateFrom('');
+              setDateTo('');
+              setDatePreset('ALL');
+              void loadPermitList(0, 'ALL', 'ALL', pageSize, '', '', plant, '');
+              void loadPlantSummary(plant, false, undefined, '', '');
+            };
+
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:p-4 shadow-xs space-y-2.5">
+                {/* Row 1: Primary Search Input + Plant + Quick My Permits + Filters Drawer Toggle + Search SAP */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void loadPermitList(0);
+                    if (plant !== lastBaselinePlantRef.current || !plantSummary) void loadPlantSummary(plant);
                   }}
-                  placeholder="Search permits by number (e.g. PTW0000098), order, notification, equipment, location..."
-                  className="w-full rounded-xl border border-slate-300/90 bg-slate-50/50 pl-10 pr-9 py-2.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#006398] focus:outline-none focus:ring-2 focus:ring-[#006398]/15 transition-all shadow-2xs"
-                />
-                {(search || tableQuery) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearch('');
-                      setTableQuery('');
-                      void loadPermitList(0, categoryFilter, statusFilter);
-                    }}
-                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    title="Clear search input"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">cancel</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Plant Badge Input & Search Button */}
-              <div className="flex items-center gap-2 shrink-0 self-end md:self-auto">
-                <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 shadow-2xs">
-                  <span className="material-symbols-outlined text-[16px] text-slate-500">factory</span>
-                  <span className="font-semibold text-slate-500">Plant:</span>
-                  <input
-                    type="text"
-                    maxLength={4}
-                    value={plant}
-                    onChange={(e) => setPlant(e.target.value.toUpperCase())}
-                    className="w-14 bg-white rounded-md px-1.5 py-0.5 font-mono font-bold text-center border border-slate-300 text-slate-900 focus:outline-none focus:border-[#006398]"
-                    title="SAP Plant Code (e.g. 1002)"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="px-4 py-2 bg-[#006398] hover:bg-[#004e78] text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer active:scale-95 shrink-0"
+                  className="flex flex-col lg:flex-row lg:items-center gap-2.5"
                 >
-                  <span className={`material-symbols-outlined text-[16px] ${loading ? 'animate-spin' : ''}`}>
-                    {loading ? 'progress_activity' : 'search'}
-                  </span>
-                  <span>{loading ? 'Searching…' : 'Search SAP'}</span>
-                </button>
-              </div>
-            </form>
-
-            {/* Structured Multi-Facet Filter Rows */}
-            <div className="space-y-3 pt-1 border-t border-slate-100">
-              {/* Row 1: Status Lifecycle Filter */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <div className="w-28 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <span className="material-symbols-outlined text-[15px] text-slate-400">flag</span>
-                  <span>Status:</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 flex-1">
-                  {[
-                    { id: 'ALL', label: 'All', count: statusCounts.ALL, dotColor: 'bg-slate-400' },
-                    { id: 'ISSU', label: 'Active', count: statusCounts.ISSU, dotColor: 'bg-emerald-500' },
-                    { id: 'INTD', label: 'Initiated', count: statusCounts.INTD, dotColor: 'bg-sky-500' },
-                    { id: 'APPR', label: 'Approved', count: statusCounts.APPR, dotColor: 'bg-amber-500' },
-                    { id: 'CRTD', label: 'Draft', count: statusCounts.CRTD, dotColor: 'bg-slate-500' },
-                    { id: 'CLOS', label: 'Closed', count: statusCounts.CLOS, dotColor: 'bg-teal-500' },
-                    { id: 'REJT', label: 'Rejected', count: statusCounts.REJT, dotColor: 'bg-rose-500' }
-                  ].map(st => {
-                    const isSelected = statusFilter === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => {
-                          setStatusFilter(st.id);
-                          void loadPermitList(0, categoryFilter, st.id);
-                        }}
-                        className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer border ${
-                          isSelected
-                            ? 'bg-slate-900 text-white border-slate-900 shadow-xs ring-2 ring-slate-900/10'
-                            : 'bg-slate-50 text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isSelected ? 'bg-white' : st.dotColor}`} />
-                        <span className="truncate">{st.label}</span>
-                        <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold shrink-0 ${
-                          isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
-                        }`}>
-                          {st.count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Row 2: Category / Permit Work Type */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <div className="w-28 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <span className="material-symbols-outlined text-[15px] text-slate-400">category</span>
-                  <span>Work Type:</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 flex-1">
-                  {[
-                    { id: 'ALL', label: 'All Types', count: categoryCounts.ALL },
-                    { id: 'HOT', label: 'Hot Work 🔥', count: categoryCounts.HOT },
-                    { id: 'COLD', label: 'Cold Work ❄️', count: categoryCounts.COLD },
-                    { id: 'CONF', label: 'Confined Space 🚪', count: categoryCounts.CONF },
-                    { id: 'HGHT', label: 'Height 🪜', count: categoryCounts.HGHT },
-                    { id: 'ELEC', label: 'Electrical ⚡', count: categoryCounts.ELEC }
-                  ].map(cat => {
-                    const isSelected = categoryFilter === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => {
-                          setCategoryFilter(cat.id);
-                          void loadPermitList(0, cat.id, statusFilter);
-                        }}
-                        className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer border ${
-                          isSelected
-                            ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
-                            : 'bg-slate-50 text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className="truncate">{cat.label}</span>
-                        <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold shrink-0 ${
-                          isSelected ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
-                        }`}>
-                          {cat.count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Row 3: Clearance Workflow Stage */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <div className="w-28 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <span className="material-symbols-outlined text-[15px] text-slate-400">alt_route</span>
-                  <span>Clearance:</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 flex-1">
-                  {[
-                    { id: 'ALL', label: 'All Stages' },
-                    { id: 'GAS_TEST', label: '1. Gas Test Req', icon: 'air' },
-                    { id: 'APPROVER', label: '2. Approver Pending', icon: 'draw' },
-                    { id: 'ACCEPTER', label: '3. Acceptor Handover', icon: 'hourglass_top' },
-                    { id: 'AREA_OPERATOR', label: '4. Area Op Clearance', icon: 'engineering' }
-                  ].map(lvl => {
-                    const isSelected = levelFilter === lvl.id;
-                    return (
-                      <button
-                        key={lvl.id}
-                        type="button"
-                        onClick={() => setLevelFilter(lvl.id as any)}
-                        className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1 cursor-pointer border ${
-                          isSelected
-                            ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
-                            : 'bg-slate-50 text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
-                        }`}
-                      >
-                        {lvl.icon && <span className="material-symbols-outlined text-[14px] shrink-0">{lvl.icon}</span>}
-                        <span className="truncate">{lvl.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              {/* Row 4: Creation Date Filter (SAP OData V4 Erdat Range) */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <div className="w-28 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <span className="material-symbols-outlined text-[15px] text-slate-400">calendar_month</span>
-                  <span>Created:</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 flex-1">
-                  {[
-                    { id: 'ALL', label: 'All Dates' },
-                    { id: 'LAST_WEEK', label: 'Last 1 Week' },
-                    { id: 'TODAY', label: 'Today' },
-                    { id: 'THIS_MONTH', label: 'This Month' },
-                    { id: 'LAST_30_DAYS', label: 'Last 30 Days' }
-                  ].map(p => {
-                    const isSelected = datePreset === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => applyDatePreset(p.id as any)}
-                        className={`py-1.5 px-3 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1 cursor-pointer border ${
-                          isSelected
-                            ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
-                            : 'bg-slate-50 text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
-                        }`}
-                      >
-                        <span>{p.label}</span>
-                      </button>
-                    );
-                  })}
-
-                  <div className="flex items-center gap-1.5 ml-auto text-xs bg-slate-50 border border-slate-200/90 rounded-xl px-2.5 py-1">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">From:</span>
+                  {/* Search Bar */}
+                  <div className="relative flex-1">
+                    <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
+                      <span className="material-symbols-outlined text-[19px]">search</span>
+                    </div>
                     <input
-                      type="date"
-                      value={dateFrom}
+                      type="text"
+                      value={search}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setDatePreset('CUSTOM');
-                        setDateFrom(val);
-                        void loadPermitList(0, categoryFilter, statusFilter, pageSize, val, dateTo);
-                        void loadPlantSummary(plant, false, undefined, val, dateTo);
+                        setSearch(val);
+                        setTableQuery(val);
                       }}
-                      className="text-xs bg-transparent text-slate-700 font-mono outline-hidden cursor-pointer"
+                      placeholder="Search permit # (e.g. PTW0000098), order, notification, equipment, scope, user..."
+                      className="w-full rounded-xl border border-slate-300/90 bg-slate-50/50 pl-9 pr-8 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#006398] focus:outline-none focus:ring-2 focus:ring-[#006398]/15 transition-all shadow-2xs"
                     />
-                    <span className="text-[10px] uppercase font-bold text-slate-400 ml-1">To:</span>
-                    <input
-                      type="date"
-                      value={dateTo}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDatePreset('CUSTOM');
-                        setDateTo(val);
-                        void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, val);
-                        void loadPlantSummary(plant, false, undefined, dateFrom, val);
-                      }}
-                      className="text-xs bg-transparent text-slate-700 font-mono outline-hidden cursor-pointer"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom Row: Active Filter Summary, Reset, & Result Counts */}
-            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                {(categoryFilter !== 'ALL' || statusFilter !== 'ALL' || levelFilter !== 'ALL' || dateFrom || dateTo || tableQuery || search) ? (
-                  <>
-                    <span className="text-[11px] font-medium text-slate-500">Active Filters:</span>
-                    {statusFilter !== 'ALL' && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-300">
-                        <span>Status: {statusFilter}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setStatusFilter('ALL');
-                            void loadPermitList(0, categoryFilter, 'ALL');
-                          }}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Remove status filter"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    {categoryFilter !== 'ALL' && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-800 border border-sky-300">
-                        <span>Type: {categoryFilter}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCategoryFilter('ALL');
-                            void loadPermitList(0, 'ALL', statusFilter);
-                          }}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Remove type filter"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    {levelFilter !== 'ALL' && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">
-                        <span>Stage: {levelFilter}</span>
-                        <button
-                          type="button"
-                          onClick={() => setLevelFilter('ALL')}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Remove stage filter"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    {(dateFrom || dateTo) && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300">
-                        <span>Created: {datePreset === 'LAST_WEEK' ? `Last 1 Week (${dateFrom} → ${dateTo})` : `${dateFrom ? dateFrom : 'Start'} → ${dateTo ? dateTo : 'Now'}`}</span>
-                        <button
-                          type="button"
-                          onClick={() => applyDatePreset('ALL')}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Remove date filter"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
                     {(search || tableQuery) && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-300">
-                        <span>Search: &ldquo;{search || tableQuery}&rdquo;</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearch('');
-                            setTableQuery('');
-                            void loadPermitList(0, categoryFilter, statusFilter);
-                          }}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Clear search query"
-                        >
-                          ×
-                        </button>
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearch('');
+                          setTableQuery('');
+                          void loadPermitList(0, categoryFilter, statusFilter);
+                        }}
+                        className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        title="Clear search input"
+                      >
+                        <span className="material-symbols-outlined text-[17px]">cancel</span>
+                      </button>
                     )}
+                  </div>
+
+                  {/* Plant + Quick User Toggle + Filters Toggle + Search SAP */}
+                  <div className="flex items-center flex-wrap gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 shadow-2xs">
+                      <span className="material-symbols-outlined text-[15px] text-slate-500">factory</span>
+                      <span className="font-semibold text-slate-500">Plant:</span>
+                      <select
+                        value={plant}
+                        onChange={(e) => {
+                          const nextPlant = e.target.value;
+                          setPlant(nextPlant);
+                          void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, nextPlant);
+                          void loadPlantSummary(nextPlant, false, undefined, dateFrom, dateTo);
+                        }}
+                        className="bg-transparent font-mono font-bold text-slate-900 focus:outline-none cursor-pointer text-xs"
+                        title="Filter by SAP Plant (Default: 1002 - Dahej)"
+                      >
+                        {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {user?.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextUser = isMyPermitsActive ? '' : user.id.trim();
+                          setUserIdFilter(nextUser);
+                          void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, nextUser);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 border cursor-pointer ${
+                          isMyPermitsActive
+                            ? 'bg-[#006398] text-white border-[#006398] shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                        }`}
+                        title={isMyPermitsActive ? `Clear filter for ${user.id}` : `Quick filter permits by my SAP ID (${user.id})`}
+                      >
+                        <span className="material-symbols-outlined text-[15px]">badge</span>
+                        <span>My Permits</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => {
-                        setCategoryFilter('ALL');
-                        setStatusFilter('ALL');
-                        setLevelFilter('ALL');
-                        setTableQuery('');
-                        setSearch('');
-                        setDateFrom('');
-                        setDateTo('');
-                        setDatePreset('ALL');
-                        void loadPermitList(0, 'ALL', 'ALL', pageSize, '', '');
-                        void loadPlantSummary(plant, false, undefined, '', '');
-                      }}
-                      className="text-[11px] text-rose-600 hover:text-rose-800 font-bold flex items-center gap-1 px-2 py-0.5 rounded-lg hover:bg-rose-50 transition cursor-pointer ml-1"
+                      onClick={() => setShowAdvancedFilters(prev => !prev)}
+                      aria-expanded={showAdvancedFilters}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 border cursor-pointer ${
+                        showAdvancedFilters
+                          ? 'bg-sky-50 text-[#006398] border-[#006398]/50 ring-2 ring-[#006398]/10'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                      }`}
+                      title="Expand or collapse advanced facet filters, custom dates, and User ID picker"
                     >
-                      <span className="material-symbols-outlined text-[14px]">filter_alt_off</span>
-                      <span>Reset All Filters</span>
+                      <span className="material-symbols-outlined text-[15px]">tune</span>
+                      <span>Filters</span>
+                      {activeFilterCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-[#006398] text-white">
+                          {activeFilterCount}
+                        </span>
+                      )}
+                      <span className="material-symbols-outlined text-[15px] text-slate-400">
+                        {showAdvancedFilters ? 'expand_less' : 'expand_more'}
+                      </span>
                     </button>
-                  </>
-                ) : (
-                  <span className="text-[11px] text-slate-400 italic">Showing all registered site permits for Plant {plant}</span>
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="px-3.5 py-1.5 bg-[#006398] hover:bg-[#004e78] text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer active:scale-95 shrink-0"
+                    >
+                      <span className={`material-symbols-outlined text-[15px] ${loading ? 'animate-spin' : ''}`}>
+                        {loading ? 'progress_activity' : 'search'}
+                      </span>
+                      <span>{loading ? 'Searching…' : 'Search SAP'}</span>
+                    </button>
+                  </div>
+                </form>
+
+                {/* Row 2: Compact Quick-Filter Controls + Active Filter Pills + Record Count */}
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+                  {/* Inline Status Select */}
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/90 text-slate-600 hover:border-slate-300">
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Status:</span>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStatusFilter(val);
+                        void loadPermitList(0, categoryFilter, val);
+                      }}
+                      aria-label="Quick filter by permit status"
+                      className="bg-transparent font-semibold text-slate-800 text-xs focus:outline-none cursor-pointer"
+                    >
+                      <option value="ALL">All ({statusCounts.ALL})</option>
+                      <option value="ISSU">Active ({statusCounts.ISSU})</option>
+                      <option value="INTD">Initiated ({statusCounts.INTD})</option>
+                      <option value="APPR">Approved ({statusCounts.APPR})</option>
+                      <option value="CRTD">Draft ({statusCounts.CRTD})</option>
+                      <option value="CLOS">Closed ({statusCounts.CLOS})</option>
+                      <option value="REJT">Rejected ({statusCounts.REJT})</option>
+                    </select>
+                  </label>
+
+                  {/* Inline Work Type Select */}
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/90 text-slate-600 hover:border-slate-300">
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Type:</span>
+                    <select
+                      value={categoryFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCategoryFilter(val);
+                        void loadPermitList(0, val, statusFilter);
+                      }}
+                      aria-label="Quick filter by permit work type"
+                      className="bg-transparent font-semibold text-slate-800 text-xs focus:outline-none cursor-pointer"
+                    >
+                      <option value="ALL">All Types ({categoryCounts.ALL})</option>
+                      <option value="HOT">Hot Work 🔥 ({categoryCounts.HOT})</option>
+                      <option value="COLD">Cold Work ❄️ ({categoryCounts.COLD})</option>
+                      <option value="CONF">Confined Space 🚪 ({categoryCounts.CONF})</option>
+                      <option value="HGHT">Height 🪜 ({categoryCounts.HGHT})</option>
+                      <option value="ELEC">Electrical ⚡ ({categoryCounts.ELEC})</option>
+                    </select>
+                  </label>
+
+                  {/* Inline Clearance Stage Select */}
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/90 text-slate-600 hover:border-slate-300">
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Stage:</span>
+                    <select
+                      value={levelFilter}
+                      onChange={(e) => setLevelFilter(e.target.value as any)}
+                      aria-label="Quick filter by clearance stage"
+                      className="bg-transparent font-semibold text-slate-800 text-xs focus:outline-none cursor-pointer"
+                    >
+                      <option value="ALL">All Stages</option>
+                      <option value="GAS_TEST">1. Gas Test Req</option>
+                      <option value="APPROVER">2. Approver Pending</option>
+                      <option value="ACCEPTER">3. Acceptor Handover</option>
+                      <option value="AREA_OPERATOR">4. Area Op Clearance</option>
+                    </select>
+                  </label>
+
+                  {/* Inline Date Preset Select */}
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/90 text-slate-600 hover:border-slate-300">
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Created:</span>
+                    <select
+                      value={datePreset}
+                      onChange={(e) => {
+                        const preset = e.target.value as 'ALL' | 'LAST_WEEK' | 'TODAY' | 'THIS_MONTH' | 'LAST_30_DAYS' | 'CUSTOM';
+                        if (preset === 'CUSTOM') {
+                          setShowAdvancedFilters(true);
+                          return;
+                        }
+                        applyDatePreset(preset);
+                      }}
+                      aria-label="Quick filter by creation date"
+                      className="bg-transparent font-semibold text-slate-800 text-xs focus:outline-none cursor-pointer"
+                    >
+                      <option value="ALL">All Dates</option>
+                      <option value="LAST_WEEK">Last 1 Week</option>
+                      <option value="TODAY">Today</option>
+                      <option value="THIS_MONTH">This Month</option>
+                      <option value="LAST_30_DAYS">Last 30 Days</option>
+                      <option value="CUSTOM">
+                        {datePreset === 'CUSTOM'
+                          ? `Custom (${dateFrom || '…'} → ${dateTo || '…'})`
+                          : 'Custom Range…'}
+                      </option>
+                    </select>
+                  </label>
+
+                  {/* Active Pills for User ID / Search + Reset */}
+                  {userIdFilter.trim() && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-800 border border-indigo-300">
+                      <span>User: {userIdFilter.trim()}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserIdFilter('');
+                          void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, '');
+                        }}
+                        className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer font-sans"
+                        title="Remove User ID filter"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
+
+                  {(search || tableQuery) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-300">
+                      <span>Search: &ldquo;{search || tableQuery}&rdquo;</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearch('');
+                          setTableQuery('');
+                          void loadPermitList(0, categoryFilter, statusFilter);
+                        }}
+                        className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
+                        title="Clear search query"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
+
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetAllRegisterFilters}
+                      className="text-[11px] text-rose-600 hover:text-rose-800 font-bold inline-flex items-center gap-1 px-2 py-0.5 rounded-lg hover:bg-rose-50 transition cursor-pointer"
+                      title="Reset all filters to view everything"
+                    >
+                      <span className="material-symbols-outlined text-[13px]">filter_alt_off</span>
+                      <span>Reset</span>
+                    </button>
+                  )}
+
+                  {/* Result Counts Badge */}
+                  <div className="flex items-center gap-2 ml-auto">
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/20">
+                      {tableQuery || search || userIdFilter.trim()
+                        ? `${displayedPermits.length} of ${permits.length} in view · ${totalCount} in SAP`
+                        : `${totalCount === 0 ? 0 : offset + 1}–${Math.min(offset + permits.length, totalCount)} of ${totalCount} Records`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Expandable Advanced Filter Drawer (Full Pill Matrix, Custom Dates, & User ID Lookup) */}
+                {showAdvancedFilters && (
+                  <div className="space-y-2.5 p-3 rounded-xl bg-slate-50/80 border border-slate-200/80">
+                    {/* Status Lifecycle Pills */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="w-24 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <span className="material-symbols-outlined text-[15px] text-slate-400">flag</span>
+                        <span>Status:</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 flex-1">
+                        {[
+                          { id: 'ALL', label: 'All', count: statusCounts.ALL, dotColor: 'bg-slate-400' },
+                          { id: 'ISSU', label: 'Active', count: statusCounts.ISSU, dotColor: 'bg-emerald-500' },
+                          { id: 'INTD', label: 'Initiated', count: statusCounts.INTD, dotColor: 'bg-sky-500' },
+                          { id: 'APPR', label: 'Approved', count: statusCounts.APPR, dotColor: 'bg-amber-500' },
+                          { id: 'CRTD', label: 'Draft', count: statusCounts.CRTD, dotColor: 'bg-slate-500' },
+                          { id: 'CLOS', label: 'Closed', count: statusCounts.CLOS, dotColor: 'bg-teal-500' },
+                          { id: 'REJT', label: 'Rejected', count: statusCounts.REJT, dotColor: 'bg-rose-500' }
+                        ].map(st => {
+                          const isSelected = statusFilter === st.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => {
+                                setStatusFilter(st.id);
+                                void loadPermitList(0, categoryFilter, st.id);
+                              }}
+                              className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer border ${
+                                isSelected
+                                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs ring-2 ring-slate-900/10'
+                                  : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                              }`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isSelected ? 'bg-white' : st.dotColor}`} />
+                              <span className="truncate">{st.label}</span>
+                              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold shrink-0 ${
+                                isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                              }`}>
+                                {st.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Work Type Pills */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="w-24 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <span className="material-symbols-outlined text-[15px] text-slate-400">category</span>
+                        <span>Work Type:</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 flex-1">
+                        {[
+                          { id: 'ALL', label: 'All Types', count: categoryCounts.ALL },
+                          { id: 'HOT', label: 'Hot Work 🔥', count: categoryCounts.HOT },
+                          { id: 'COLD', label: 'Cold Work ❄️', count: categoryCounts.COLD },
+                          { id: 'CONF', label: 'Confined Space 🚪', count: categoryCounts.CONF },
+                          { id: 'HGHT', label: 'Height 🪜', count: categoryCounts.HGHT },
+                          { id: 'ELEC', label: 'Electrical ⚡', count: categoryCounts.ELEC }
+                        ].map(cat => {
+                          const isSelected = categoryFilter === cat.id;
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => {
+                                setCategoryFilter(cat.id);
+                                void loadPermitList(0, cat.id, statusFilter);
+                              }}
+                              className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer border ${
+                                isSelected
+                                  ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
+                                  : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                              }`}
+                            >
+                              <span className="truncate">{cat.label}</span>
+                              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold shrink-0 ${
+                                isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                              }`}>
+                                {cat.count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Clearance Stage Pills */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="w-24 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <span className="material-symbols-outlined text-[15px] text-slate-400">alt_route</span>
+                        <span>Clearance:</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 flex-1">
+                        {[
+                          { id: 'ALL', label: 'All Stages' },
+                          { id: 'GAS_TEST', label: '1. Gas Test Req', icon: 'air' },
+                          { id: 'APPROVER', label: '2. Approver Pending', icon: 'draw' },
+                          { id: 'ACCEPTER', label: '3. Acceptor Handover', icon: 'hourglass_top' },
+                          { id: 'AREA_OPERATOR', label: '4. Area Op Clearance', icon: 'engineering' }
+                        ].map(lvl => {
+                          const isSelected = levelFilter === lvl.id;
+                          return (
+                            <button
+                              key={lvl.id}
+                              type="button"
+                              onClick={() => setLevelFilter(lvl.id as any)}
+                              className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center justify-center gap-1 cursor-pointer border ${
+                                isSelected
+                                  ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
+                                  : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                              }`}
+                            >
+                              {lvl.icon && <span className="material-symbols-outlined text-[14px] shrink-0">{lvl.icon}</span>}
+                              <span className="truncate">{lvl.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Creation Date Range Pills + From/To */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="w-24 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <span className="material-symbols-outlined text-[15px] text-slate-400">calendar_month</span>
+                        <span>Created:</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                        {[
+                          { id: 'ALL', label: 'All Dates' },
+                          { id: 'LAST_WEEK', label: 'Last 1 Week' },
+                          { id: 'TODAY', label: 'Today' },
+                          { id: 'THIS_MONTH', label: 'This Month' },
+                          { id: 'LAST_30_DAYS', label: 'Last 30 Days' }
+                        ].map(p => {
+                          const isSelected = datePreset === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => applyDatePreset(p.id as any)}
+                              className={`py-1.5 px-3 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1 cursor-pointer border ${
+                                isSelected
+                                  ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
+                                  : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                              }`}
+                            >
+                              <span>{p.label}</span>
+                            </button>
+                          );
+                        })}
+
+                        <div className="flex items-center gap-1.5 ml-auto text-xs bg-white border border-slate-200/90 rounded-xl px-2.5 py-1">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">From:</span>
+                          <input
+                            type="date"
+                            value={dateFrom}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDatePreset('CUSTOM');
+                              setDateFrom(val);
+                              void loadPermitList(0, categoryFilter, statusFilter, pageSize, val, dateTo);
+                              void loadPlantSummary(plant, false, undefined, val, dateTo);
+                            }}
+                            className="text-xs bg-transparent text-slate-700 font-mono outline-hidden cursor-pointer"
+                          />
+                          <span className="text-[10px] uppercase font-bold text-slate-400 ml-1">To:</span>
+                          <input
+                            type="date"
+                            value={dateTo}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDatePreset('CUSTOM');
+                              setDateTo(val);
+                              void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, val);
+                              void loadPlantSummary(plant, false, undefined, dateFrom, val);
+                            }}
+                            className="text-xs bg-transparent text-slate-700 font-mono outline-hidden cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* User ID Filter Row */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <div className="w-24 shrink-0 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        <span className="material-symbols-outlined text-[15px] text-slate-400">person</span>
+                        <span>User ID:</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserIdFilter('');
+                            void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, '');
+                          }}
+                          className={`py-1.5 px-3 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1 cursor-pointer border ${
+                            !userIdFilter.trim()
+                              ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
+                              : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                          }`}
+                        >
+                          <span>All Users</span>
+                        </button>
+
+                        {user?.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const myId = user.id.trim();
+                              setUserIdFilter(myId);
+                              void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, myId);
+                            }}
+                            className={`py-1.5 px-3 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer border ${
+                              isMyPermitsActive
+                                ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
+                                : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                            }`}
+                            title={`Filter permits created or signed by ${user.id}`}
+                          >
+                            <span className="material-symbols-outlined text-[14px]">badge</span>
+                            <span>My ID ({user.id})</span>
+                          </button>
+                        )}
+
+                        {availableUserIds
+                          .filter((uid) => uid.toUpperCase() !== (user?.id || '').trim().toUpperCase())
+                          .slice(0, 4)
+                          .map((uid) => {
+                            const isSelected = userIdFilter.trim().toUpperCase() === uid.toUpperCase();
+                            return (
+                              <button
+                                key={uid}
+                                type="button"
+                                onClick={() => {
+                                  setUserIdFilter(uid);
+                                  void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, uid);
+                                }}
+                                className={`py-1.5 px-2.5 rounded-xl text-xs font-mono font-semibold transition-all inline-flex items-center gap-1 cursor-pointer border ${
+                                  isSelected
+                                    ? 'bg-[#006398] text-white border-[#006398] shadow-xs ring-2 ring-[#006398]/10'
+                                    : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-100 hover:border-slate-300'
+                                }`}
+                                title={`Filter permits for User ID ${uid}`}
+                              >
+                                <span>{uid}</span>
+                              </button>
+                            );
+                          })}
+
+                        <div className="relative flex items-center ml-auto min-w-[220px] sm:min-w-[260px]">
+                          <span className="material-symbols-outlined text-[15px] text-slate-400 absolute left-2.5 pointer-events-none">
+                            person_search
+                          </span>
+                          <input
+                            type="text"
+                            list="permit-register-user-ids"
+                            value={userIdFilter}
+                            onChange={(e) => setUserIdFilter(e.target.value.toUpperCase())}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, e.currentTarget.value.trim());
+                              }
+                            }}
+                            placeholder="Filter by User ID (e.g. VERTIF-V)..."
+                            aria-label="Filter permits by SAP User ID"
+                            className="w-full pl-8 pr-16 py-1.5 bg-white border border-slate-200/90 rounded-xl text-xs font-mono text-slate-800 placeholder:text-slate-400 focus:border-[#006398] focus:outline-none focus:ring-2 focus:ring-[#006398]/15"
+                          />
+                          <datalist id="permit-register-user-ids">
+                            {availableUserIds.map((uid) => (
+                              <option key={uid} value={uid} />
+                            ))}
+                          </datalist>
+                          <div className="absolute right-1 flex items-center gap-0.5">
+                            {userIdFilter && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUserIdFilter('');
+                                  void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, '');
+                                }}
+                                className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                title="Clear User ID filter"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">cancel</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void loadPermitList(0, categoryFilter, statusFilter, pageSize, dateFrom, dateTo, plant, userIdFilter.trim())}
+                              className="px-2 py-0.5 rounded-lg bg-[#006398]/10 hover:bg-[#006398] text-[#006398] hover:text-white text-[10px] font-bold transition-colors cursor-pointer"
+                              title="Query SAP by User ID"
+                            >
+                              Apply
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
-
-              {/* Result Counts Badge */}
-              <div className="flex items-center gap-2 ml-auto">
-                <span className="px-3 py-1 rounded-full text-[11px] font-mono font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/20">
-                  {tableQuery || search
-                    ? `${displayedPermits.length} of ${permits.length} in view · ${totalCount} in SAP`
-                    : `${totalCount === 0 ? 0 : offset + 1}–${Math.min(offset + permits.length, totalCount)} of ${totalCount} Records`}
-                </span>
-              </div>
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Master Registry Table Card */}
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
@@ -1962,15 +2289,17 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
                       <span>Return to Page 1</span>
                     </button>
                   )}
-                  {(categoryFilter !== 'ALL' || statusFilter !== 'ALL' || tableQuery || search) && (
+                  {(categoryFilter !== 'ALL' || statusFilter !== 'ALL' || levelFilter !== 'ALL' || tableQuery || search || userIdFilter.trim()) && (
                     <button
                       type="button"
                       onClick={() => {
                         setCategoryFilter('ALL');
                         setStatusFilter('ALL');
+                        setLevelFilter('ALL');
                         setTableQuery('');
                         setSearch('');
-                        void loadPermitList(0, 'ALL', 'ALL');
+                        setUserIdFilter('');
+                        void loadPermitList(0, 'ALL', 'ALL', pageSize, dateFrom, dateTo, plant, '');
                         void loadPlantSummary(plant);
                       }}
                       className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
@@ -1987,8 +2316,8 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600 font-mono text-[11px] sticky top-0 z-10">
                       <th className="py-3 px-3.5 w-12 text-center">#</th>
-                      <th className="py-3 px-3.5 w-40">Permit Number</th>
-                      <th className="py-3 px-3.5 w-32">Type</th>
+                      <th className="py-3 px-3.5 w-44">Permit Number</th>
+                      <th className="py-3 px-3.5 min-w-[180px]">Type</th>
                       <th className="py-3 px-3.5 w-36">Status</th>
                       <th className="py-3 px-3.5 w-60">Next clearance</th>
                       <th className="py-3 px-3.5">Work scope</th>
@@ -2041,8 +2370,16 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
                                   </span>
                                 </button>
                               </div>
-                              <span className="block font-mono text-[10px] text-slate-400 mt-0.5">
+                              <span className="block font-mono text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">
                                 Rev: {item.FormRev || '0'} · ID: {item.Revision || '—'}
+                                {item.Ernam ? (
+                                  <>
+                                    {' · '}
+                                    <span className="text-slate-500 font-semibold" title={`Created by SAP User ${item.Ernam}`}>
+                                      {item.Ernam}
+                                    </span>
+                                  </>
+                                ) : null}
                               </span>
                               <div className="flex items-center gap-1 mt-1 flex-wrap">
                                 {(item.IsBlank === 'X' || (!item.Aufnr?.trim() && !item.Qmnum?.trim()) || item.Aufnr?.trim().toUpperCase() === 'BLANK PERMIT') && (
@@ -2058,34 +2395,62 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
                               </div>
                             </td>
 
-                            {/* Category with Icon */}
-                            <td className="py-3 px-3.5">
-                              <div className="flex items-center gap-1.5">
-                                <span className={`p-1.5 rounded-lg border flex items-center justify-center shrink-0 ${
-                                  catInfo.isConf
-                                    ? 'bg-rose-50 border-rose-300 text-rose-600 shadow-2xs'
-                                    : catInfo.isHot
-                                    ? 'bg-amber-50 border-amber-300 text-amber-600 shadow-2xs'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500'
-                                }`}>
-                                  <PermitTypeIcon icon={catInfo.icon} type={catInfo.code} size={16} />
-                                </span>
-                                <div>
-                                  <span className="font-semibold text-slate-800 block text-[11px] leading-tight">
-                                    {catInfo.label}
-                                  </span>
-                                  <div className="flex items-center gap-1 mt-0.5">
-                                    <span className="font-mono text-[10px] text-slate-400">{catInfo.code}</span>
-                                    {(catInfo.isHot || catInfo.isConf) && (
-                                      <span className={`text-[9px] font-bold uppercase tracking-wider px-1 rounded ${
-                                        catInfo.isConf ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'
-                                      }`}>
-                                        {catInfo.hazardLevel}
-                                      </span>
-                                    )}
+                            {/* Category & Work Types (Primary + Combined) */}
+                            <td className="py-3 px-3.5 align-middle">
+                              {(() => {
+                                const rawWorkTypes = Array.isArray((item as PermitDeepInsertResponse)._WorkType)
+                                  ? (item as PermitDeepInsertResponse)._WorkType!
+                                  : (((item as unknown as { _WorkType?: { results?: { WorkType?: string }[] } })?._WorkType?.results) || []);
+                                const primaryClean = (item.PermitType || '').trim().toUpperCase();
+                                const extraTypes = rawWorkTypes
+                                  .map((wt) => (wt.WorkType || '').trim().toUpperCase())
+                                  .filter((code, idx, arr) => Boolean(code) && code !== primaryClean && arr.indexOf(code) === idx);
+
+                                return (
+                                  <div className="flex items-center gap-2.5 min-w-[166px]">
+                                    <span
+                                      className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${catInfo.iconContainerClass}`}
+                                      title={catInfo.label}
+                                    >
+                                      <PermitTypeIcon icon={catInfo.icon} type={catInfo.code} size={17} />
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                                        <span className="font-bold text-slate-900 text-xs leading-tight truncate">
+                                          {catInfo.label}
+                                        </span>
+                                        {extraTypes.length > 0 && (
+                                          <span
+                                            className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/25 shrink-0"
+                                            title={`Combined with: ${extraTypes.map((c) => getCategoryInfo(c).label).join(', ')}`}
+                                          >
+                                            +{extraTypes.length}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-1.5 mt-1 whitespace-nowrap">
+                                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200/80">
+                                          {catInfo.code}
+                                        </span>
+                                        {catInfo.showRiskBadge && (
+                                          <span className={`inline-flex items-center px-1.5 py-0.2 rounded-full text-[9px] font-bold uppercase tracking-wide border whitespace-nowrap ${catInfo.hazardBadgeClass}`}>
+                                            {catInfo.hazardLevel}
+                                          </span>
+                                        )}
+                                        {extraTypes.slice(0, 2).map((code) => (
+                                          <span
+                                            key={code}
+                                            className="font-mono text-[9px] font-semibold px-1 py-0.2 rounded bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap"
+                                            title={`Combined Category: ${getCategoryInfo(code).label}`}
+                                          >
+                                            +{code}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
                                   </div>
-                                </div>
-                              </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Status */}

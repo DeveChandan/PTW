@@ -1,5 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useSapAuth } from '../../core/auth/sapAuthContext';
+import { getCurrentShiftLabel } from '../../core/ptw/approvalMatrix';
+import { useNetworkStatus } from '../hooks/useNetworkStatus';
 
 interface StitchHeaderProps {
   onGoHome?: () => void;
@@ -15,6 +17,15 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
   isMapActive = false
 }) => {
   const { user, loading, logout } = useSapAuth();
+  const { isOnline } = useNetworkStatus();
+  const [shiftLabel, setShiftLabel] = useState<string>(() => getCurrentShiftLabel());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setShiftLabel(getCurrentShiftLabel());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const userInitials = user?.fullName
     ? user.fullName
@@ -28,53 +39,49 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
   const primaryRole = user?.roles && user.roles.length > 0 ? user.roles[0] : 'ZPTW_USER';
 
   return (
-    <header className="no-print fixed top-0 left-0 right-0 h-16 bg-white/90 backdrop-blur-lg border-b border-slate-200/80 z-40 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.06),0_1px_2px_rgba(0,0,0,0.03)] select-none">
+    <header className="no-print fixed top-0 left-0 right-0 h-16 bg-white/95 backdrop-blur-lg border-b border-slate-200/80 z-40 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.06),0_1px_2px_rgba(0,0,0,0.03)] select-none">
       <div className="h-16 w-full px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4 overflow-hidden">
         {/* Left Section: Brand & Product Identity */}
-        <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 shrink">
-          {/* Official GFL Corporate Logo */}
-          <div
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+          <button
+            type="button"
             onClick={onGoHome}
-            className="flex items-center cursor-pointer hover:opacity-90 transition-opacity shrink-0"
+            className="flex items-center gap-2 sm:gap-3 text-left cursor-pointer hover:opacity-90 transition-opacity shrink-0 rounded-xl p-1 -ml-1"
             title="Gujarat Fluorochemicals Limited - Return to Launchpad"
           >
             <img
               src="./GFL-Logo.webp"
               alt="GFL Logo"
-              className="h-8 sm:h-9 w-auto object-contain"
+              className="h-8 sm:h-9 w-auto object-contain shrink-0"
               onError={(e) => {
                 (e.target as HTMLImageElement).style.visibility = 'hidden';
               }}
             />
-          </div>
 
-          <div className="h-6 sm:h-7 w-px bg-slate-200 mx-0.5 hidden xs:block sm:block shrink-0" />
+            <span className="h-6 sm:h-7 w-px bg-slate-200 mx-0.5 hidden sm:block shrink-0" aria-hidden="true" />
 
-          {/* Product Title & Badge */}
-          <div
-            onClick={onGoHome}
-            className="flex flex-col cursor-pointer group min-w-0"
-            title="Return to Launchpad"
-          >
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <span className="font-display font-bold text-sm sm:text-base text-slate-900 group-hover:text-[#006398] transition-colors tracking-tight whitespace-nowrap">
-                GFL ChemSafe
+            <span className="flex flex-col min-w-0">
+              <span className="flex items-center gap-1.5 sm:gap-2">
+                <span className="font-display font-bold text-sm sm:text-base text-slate-900 tracking-tight whitespace-nowrap">
+                  GFL ChemSafe
+                </span>
+                <span className="hidden sm:inline-flex text-[10px] font-mono font-bold bg-[#006398]/10 text-[#006398] px-1.5 sm:px-2 py-0.5 rounded-md border border-[#006398]/20 shadow-xs shrink-0">
+                  PTW Suite
+                </span>
               </span>
-              <span className="hidden sm:inline-flex text-[10px] font-mono font-bold bg-[#006398]/10 text-[#006398] px-1.5 sm:px-2 py-0.5 rounded-md border border-[#006398]/20 shadow-xs shrink-0">
-                PTW Suite
+              <span className="text-[11px] font-sans text-slate-500 font-medium tracking-normal hidden md:block whitespace-nowrap">
+                Permit To Work System • S/4HANA
               </span>
-            </div>
-            <span className="text-[10px] sm:text-[11px] font-sans text-slate-500 font-medium tracking-normal hidden md:block whitespace-nowrap">
-              Permit To Work System • S/4HANA
             </span>
-          </div>
+          </button>
 
           {/* Return to Launchpad Button (shown when inside any module) */}
           {!isHome && onGoHome && (
             <button
+              type="button"
               onClick={onGoHome}
               title="Return to Launchpad - All Workspaces"
-              className="ml-1 sm:ml-2 flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-slate-100 to-slate-200/80 hover:from-[#006398] hover:to-[#004f7a] text-slate-700 hover:text-white rounded-xl text-xs font-mono font-semibold transition-all shadow-xs group border border-slate-200/80 hover:border-transparent shrink-0"
+              className="ml-0.5 sm:ml-1 flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-slate-100 to-slate-200/80 hover:from-[#006398] hover:to-[#004f7a] text-slate-700 hover:text-white rounded-xl text-xs font-sans font-semibold transition-all shadow-xs group border border-slate-200/80 hover:border-transparent shrink-0"
             >
               <span className="material-symbols-outlined text-[16px] group-hover:-translate-x-0.5 transition-transform">
                 arrow_back
@@ -84,14 +91,16 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
           )}
         </div>
 
-        {/* Center Section: Plant Facility Context & Real-Time Safety Status */}
-        <div className="hidden lg:flex items-center gap-3 shrink-0">
-          {/* Plant Map Quick Access */}
+        {/* Center Section: Plant Map Quick Access & Live Gateway/Shift Status */}
+        <div className="flex items-center gap-2 lg:gap-3 shrink-0">
+          {/* Plant Map Quick Access (Accessible across tablet/mobile as well as desktop) */}
           {onOpenMap && (
             <button
+              type="button"
               onClick={onOpenMap}
               title="Open GFL Dahej Complex Safety Districts Demarcation Map"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition-all shadow-xs group ${
+              aria-label="Open Safety Districts Map"
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-sans font-semibold transition-all shadow-xs group ${
                 isMapActive
                   ? 'bg-gradient-to-r from-[#006398] to-[#004f7a] text-white shadow-[0_2px_8px_rgba(0,99,152,0.25)]'
                   : 'bg-gradient-to-r from-sky-50 to-blue-50/70 hover:from-[#006398] hover:to-[#004f7a] text-[#006398] hover:text-white border border-sky-200/90 hover:border-transparent'
@@ -100,18 +109,34 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
               <span className="material-symbols-outlined text-[17px] group-hover:rotate-6 transition-transform">
                 map
               </span>
-              <span>Safety Map</span>
-              <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded font-mono">
-                Map
-              </span>
+              <span className="hidden md:inline">Safety Map</span>
             </button>
           )}
 
-          {/* Safety Status Pill */}
-          <div className="flex items-center gap-2 bg-gradient-to-r from-emerald-50 to-emerald-100/50 border border-emerald-200/90 px-3.5 py-1 rounded-full text-xs font-sans text-emerald-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(5,150,105,0.06)]">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.7)]"></span>
-            <span className="font-semibold text-[11px] whitespace-nowrap">CONDITION GREEN</span>
-            <span className="text-emerald-700/80 text-[10px] font-mono hidden 2xl:inline">| Shift B</span>
+          {/* Live SAP Link & Plant Shift Pill */}
+          <div
+            className={`hidden lg:flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-sans border shadow-xs ${
+              isOnline
+                ? 'bg-gradient-to-r from-emerald-50 to-emerald-100/50 border-emerald-200/90 text-emerald-800'
+                : 'bg-amber-50 border-amber-300 text-amber-900'
+            }`}
+            title={
+              isOnline
+                ? `Connected to SAP NetWeaver Gateway · ${shiftLabel}`
+                : `Network offline — check connection · ${shiftLabel}`
+            }
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isOnline ? 'bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.7)]' : 'bg-amber-500'
+              }`}
+            />
+            <span className="font-semibold text-[11px] whitespace-nowrap">
+              {isOnline ? 'SAP Online' : 'Offline Mode'}
+            </span>
+            <span className="text-current/75 text-[11px] font-mono hidden xl:inline whitespace-nowrap">
+              | {shiftLabel}
+            </span>
           </div>
         </div>
 

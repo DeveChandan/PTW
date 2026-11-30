@@ -73,17 +73,17 @@ export const PermitJhaPrintView: React.FC<PermitJhaPrintViewProps> = ({
       {/* JHA PRINT PAGE */}
       {/* ========================================================================= */}
       <div
-        className="print-page border-2 border-black p-3.5 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[280mm] mb-6 shadow-xl print:block print:m-0 print:p-2.5 print:max-w-none print:w-full print:min-h-0 print:h-auto print:shadow-none print:border-2 print:border-black"
+        className="print-page border-2 border-black p-3.5 bg-white max-w-[210mm] w-full mx-auto flex flex-col justify-between box-border min-h-[280mm] mb-6 shadow-xl print:block print:m-0 print:p-0 print:max-w-none print:w-full print:min-h-0 print:h-auto print:shadow-none print:border-0"
       >
         <div>
-          {/* 1. Header Banner */}
-          <div className="border-b-2 border-black pb-2 mb-2">
+          {/* 1. Header Banner (Self-contained full 4-sided border) */}
+          <div className="border-2 border-black p-2 mb-2 bg-white jha-avoid-break">
             <div className="flex justify-between items-start gap-2">
               <div className="text-left">
                 <h1 className="font-black text-xs uppercase tracking-wide">
                   Gujarat Fluorochemicals Limited
                 </h1>
-                <p className="text-[9px] font-mono text-slate-700">Health, Safety & Environment Department</p>
+                <p className="text-[9px] font-mono text-slate-700">Health, Safety &amp; Environment Department</p>
               </div>
               <div className="text-center flex-1 px-2">
                 <h2 className="text-xs font-black uppercase tracking-wider text-slate-900">
@@ -107,7 +107,7 @@ export const PermitJhaPrintView: React.FC<PermitJhaPrintViewProps> = ({
             </div>
 
             {/* Reference Bar */}
-            <div className="mt-2 pt-1 border-t border-slate-300 grid grid-cols-2 sm:grid-cols-6 gap-2 text-[9.5px] bg-slate-50 p-1.5 border border-black/30">
+            <div className="mt-2 pt-1.5 border-t border-black/40 grid grid-cols-2 sm:grid-cols-6 gap-2 text-[9.5px] bg-slate-50 p-1.5 border border-black/40">
               <div>
                 <span className="font-bold mr-1">Permit No:</span>
                 <span className="font-mono font-bold text-[10.5px] underline">{permitNo}</span>
@@ -231,9 +231,9 @@ export const PermitJhaPrintView: React.FC<PermitJhaPrintViewProps> = ({
           </div>
         </div>
 
-        {/* 5. Authorization & Signatures Block */}
+        {/* 5. Authorization & Signatures Block (Self-contained closed border) */}
         <div
-          className="jha-signatures-box jha-avoid-break border-t-2 border-black pt-2 mt-4 break-inside-avoid break-inside-avoid-page"
+          className="jha-signatures-box jha-avoid-break border-2 border-black p-2 mt-2 bg-white break-inside-avoid break-inside-avoid-page"
           style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}
         >
           <div className="grid grid-cols-3 gap-3 text-[9px] text-center">
@@ -287,6 +287,11 @@ export const PermitJhaPrintView: React.FC<PermitJhaPrintViewProps> = ({
                 )}
               </div>
             </div>
+          </div>
+
+          <div className="mt-1.5 pt-1 border-t border-black/30 flex justify-between items-center text-[8px] font-mono text-slate-600">
+            <span>Work Permit No.: <strong className="text-black">{permitNo}</strong> · Plant {permit?.Werks || '1002'}</span>
+            <span>Format: HSE/SAF/F/05 · GFL/COR/EHSS · End of JHA Sheet</span>
           </div>
         </div>
       </div>

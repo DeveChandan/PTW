@@ -735,7 +735,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
   }, [enterpriseUsers, userF4Search]);
 
   return (
-    <div className="w-full max-w-[1720px] mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-4 animate-in fade-in duration-200 font-sans pb-16">
+    <div className="w-full px-3 sm:px-6 lg:px-8 2xl:px-10 py-5 space-y-4 animate-in fade-in duration-200 font-sans pb-16">
       {/* 1. Sleek Compact Command Bar */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         {/* Title and Breadcrumb */}

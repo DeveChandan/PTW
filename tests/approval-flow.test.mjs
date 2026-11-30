@@ -1049,3 +1049,125 @@ test('Permit lifecycle progression: APPR -> Accepter (ACCP) -> Area Operator (AC
   assert.equal(isPendingAreaClearance(permitActive.Status), false, 'ACTV permit is cleared and no longer pending');
   assert.equal(isCompletedAreaClearance(permitActive.Status), true, 'ACTV permit shows in Area Operator Cleared / Active queue');
 });
+
+test('Approval, Acceptance, and Area Operator actions immediately invalidate TTL caches (detail, plant summary, auditLog)', async () => {
+  const { build } = await import('esbuild');
+  const result = await build({
+    stdin: {
+      contents: `
+        export { sitePermitApi } from './src/core/api/modules/sitePermit.api';
+        export { permitApproverApi } from './src/core/api/modules/permitApprover.api';
+        export { auditLogApi } from './src/core/api/modules/auditLog.api';
+        export { odataClient } from './src/core/api/odataClient';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+
+  const { createRequire } = await import('node:module');
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+  const { sitePermitApi, permitApproverApi, auditLogApi, odataClient } = compiled.exports;
+
+  const originalGet = odataClient.get;
+  const originalPost = odataClient.post;
+  let currentStatus = 'CRTD';
+  let getCalls = 0;
+
+  try {
+    odataClient.get = async (url) => {
+      getCalls++;
+      if (url.startsWith("PermitInfo('PTW0000300')")) {
+        return { data: { Permit_No: 'PTW0000300', Status: currentStatus, PermitType: 'HOT', _Approval: [] } };
+      }
+      if (url.startsWith('PermitInfo')) {
+        return { data: { value: [{ Permit_No: 'PTW0000300', Status: currentStatus, PermitType: 'HOT' }] } };
+      }
+      return { data: { value: [] } };
+    };
+    odataClient.post = async () => ({ data: { ok: true } });
+
+    // Prime 3-min detail cache + 2-min plant summary cache
+    const firstRead = await sitePermitApi.read('PTW0000300');
+    assert.equal(firstRead.Status, 'CRTD');
+    const summaryBefore = await sitePermitApi.getPlantSummary('1002');
+    assert.equal(summaryBefore.draft, 1);
+
+    // Calling read() again hits cache (no extra SAP read)
+    const callsAfterPrime = getCalls;
+    await sitePermitApi.read('PTW0000300');
+    assert.equal(getCalls, callsAfterPrime);
+
+    // Execute Approver -> Acceptor -> Area Operator actions directly via permitApproverApi
+    currentStatus = 'APPR';
+    await permitApproverApi.executeApproveAction({ permitNo: 'PTW0000300', comments: 'Approved' });
+    const afterApprove = await sitePermitApi.read('PTW0000300');
+    assert.equal(afterApprove.Status, 'APPR', 'Detail cache must invalidate immediately after approve');
+
+    currentStatus = 'ACCP';
+    await permitApproverApi.executeAcceptPermitAction({ permitNo: 'PTW0000300', comments: 'Accepted' });
+    const afterAccept = await sitePermitApi.read('PTW0000300');
+    assert.equal(afterAccept.Status, 'ACCP', 'Detail cache must invalidate immediately after acceptPermit');
+
+    currentStatus = 'ACTV';
+    await permitApproverApi.executeCompleteAreaOperatorAction({ permitNo: 'PTW0000300', comments: 'Cleared' });
+    const afterArea = await sitePermitApi.read('PTW0000300');
+    assert.equal(afterArea.Status, 'ACTV', 'Detail cache must invalidate immediately after completeAreaOperator');
+
+    const summaryAfter = await sitePermitApi.getPlantSummary('1002');
+    assert.equal(summaryAfter.active, 1, 'Plant summary cache must invalidate immediately after actions');
+  } finally {
+    odataClient.get = originalGet;
+    odataClient.post = originalPost;
+    sitePermitApi.invalidatePermitCache();
+    sitePermitApi.invalidatePlantSummaryCache();
+    auditLogApi.clearCache();
+  }
+});
+
+test('getCurrentShiftLabel maps site shift hours accurately (09:00-17:30 Day, 17:30-23:00 Evening, 23:00-09:00 Night)', async () => {
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+
+  const result = await build({
+    stdin: {
+      contents: `export { getCurrentShiftLabel, getTimeBand } from './src/core/ptw/approvalMatrix';`,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+
+  const { getCurrentShiftLabel } = compiled.exports;
+
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 8, 59)), 'Night Shift (23:00–09:00)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 9, 0)), 'Day Shift (09:00–17:30)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 15, 56)), 'Day Shift (09:00–17:30)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 17, 29)), 'Day Shift (09:00–17:30)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 17, 30)), 'Evening Shift (17:30–23:00)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 22, 59)), 'Evening Shift (17:30–23:00)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 26, 23, 0)), 'Night Shift (23:00–09:00)');
+  assert.equal(getCurrentShiftLabel(new Date(2026, 10, 27, 2, 15)), 'Night Shift (23:00–09:00)');
+});
+

@@ -153,9 +153,11 @@ export function preparePermitCreate(
   );
 
   const moText = (payload.Ktext || (payload as any).KTEXT || '').trim().slice(0, 40);
+  const notifText = (payload.Qmtxt || (payload as any).QMTXT || '').trim().slice(0, 40);
 
   payload = { ...payload, ExecDept: payload.ExecDept.trim(),
     Ktext: moText,
+    Qmtxt: notifText,
     PermitType: sapType,
     GasTestFreqHr: isGas ? payload.GasTestFreqHr : '',
     GasTestRequired: isGas ? 'X' : ' ',
@@ -172,13 +174,16 @@ export function preparePermitCreate(
     _NATW: effectiveNatw
   };
   delete (payload as any).KTEXT;
+  delete (payload as any).QMTXT;
 
   const body = serialize('PermitInfoType', payload as unknown as Record<string, unknown>);
   body.PermitType = sapType;
   body.IsBlank = isBlank ? 'X' : ' ';
   body.IsTemplate = isTemplate ? 'X' : ' ';
   body.Ktext = moText;
+  body.Qmtxt = notifText;
   delete (body as any).KTEXT;
+  delete (body as any).QMTXT;
 
   // Pure Cold Work Check: Primary category is Cold Work and no other additional categories exist
   const isOnlyColdWork = (sapType === 'COLD') && (
@@ -232,7 +237,7 @@ export function preparePermitCreate(
           OtherText: String(raw.OtherText || '').trim().slice(0, 255)
         } : {})
       };
-      if (navigation === '_Worker' && (!source.WorkerName?.trim() || (source.WorkerTypeCode === 'EMP' && !source.EmpId?.trim()) || (source.WorkerTypeCode === 'CONT' && !source.ContractorName?.trim()))) throw new Error('Each worker needs a name and employee ID or contractor company.');
+      if (navigation === '_Worker' && (!source.WorkerName?.trim() || (source.WorkerTypeCode === 'CONT' && !source.ContractorName?.trim()))) throw new Error('Each worker needs a name (and contractor company for contractors).');
       if (navigation === '_HazardControl' && (!source.HazardDesc?.trim() || !source.ControlDesc?.trim())) throw new Error('Each hazard needs a description and control.');
       if (navigation === '_PPE' && (!source.PpeCode?.trim() || !source.PpeDesc?.trim())) throw new Error('Each PPE item needs its real code and description.');
       if (navigation === '_Safety' && (!source.ItemCode?.trim() || !source.ValueText?.trim())) throw new Error('Each safety check needs a code and description.');

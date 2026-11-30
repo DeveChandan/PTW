@@ -329,7 +329,7 @@ export const PermitTypeDailyAnalytics: React.FC<PermitTypeDailyAnalyticsProps> =
             </span>
           </div>
           <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
-            Day-by-day creation count across Dahej units. Compare <strong>Permit Category / Type (SAP Config OData - Primary/Actual)</strong> with <strong>Additional Applicable Work Categories (SAP child table _WorkType)</strong> for combined activity insights.
+            Day-by-day creation count across selected plant units. Compare <strong>Primary Permit Types</strong> with <strong>Additional Work Categories</strong> for combined hazard and workload visibility.
           </p>
         </div>
 
@@ -345,9 +345,9 @@ export const PermitTypeDailyAnalytics: React.FC<PermitTypeDailyAnalyticsProps> =
                   ? 'bg-blue-600 text-white shadow-sm font-semibold'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white'
               }`}
-              title="Permit Category / Type (SAP Config OData) - Primary / Actual authorization category from Section 2.1"
+              title="Primary permit type selected when creating the permit"
             >
-              <span>Permit Category / Type (Primary)</span>
+              <span>Primary Type</span>
               <span className={`ml-1.5 px-1.5 py-0.2 rounded font-mono text-[10px] ${
                 workTypeMode === 'actual' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
@@ -363,9 +363,9 @@ export const PermitTypeDailyAnalytics: React.FC<PermitTypeDailyAnalyticsProps> =
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm font-semibold'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white'
               }`}
-              title="Includes primary category plus Additional Applicable Work Categories stored in SAP child table _WorkType"
+              title="Includes primary permit type plus additional applicable work categories attached to each permit"
             >
-              <span>With Additional (_WorkType)</span>
+              <span>With Additional</span>
               <span className={`ml-1.5 px-1.5 py-0.2 rounded font-mono text-[10px] ${
                 workTypeMode === 'with-additional' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-800'
               }`}>
@@ -381,9 +381,9 @@ export const PermitTypeDailyAnalytics: React.FC<PermitTypeDailyAnalyticsProps> =
                   ? 'bg-purple-600 text-white shadow-sm font-semibold'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white'
               }`}
-              title="Shows only supplementary work categories attached via SAP child table _WorkType"
+              title="Shows only secondary/additional work categories attached alongside a primary permit"
             >
-              <span>Additional Only (_WorkType)</span>
+              <span>Additional Only</span>
             </button>
           </div>
 
@@ -482,10 +482,10 @@ export const PermitTypeDailyAnalytics: React.FC<PermitTypeDailyAnalyticsProps> =
           </div>
           <p className="mt-1 text-[11px] text-slate-500 font-medium truncate">
             {workTypeMode === 'actual'
-              ? `${actualPermitsCount} primary permits (SAP Config OData)`
+              ? `${actualPermitsCount} primary permits`
               : workTypeMode === 'with-additional'
-              ? `${actualPermitsCount} primary + ${additionalWorkTypesCount} _WorkType active`
-              : `${additionalWorkTypesCount} active categories (_WorkType)`}
+              ? `${actualPermitsCount} primary + ${additionalWorkTypesCount} additional categories`
+              : `${additionalWorkTypesCount} additional work categories`}
           </p>
         </div>
 

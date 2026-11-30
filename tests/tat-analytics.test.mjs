@@ -15,6 +15,15 @@ const result = await build({
         calculateGranularPermitTat,
         calculateIsolationTat,
         convertSapToReportRecords,
+        formatPermitStatusLabel,
+        isPermitOverdue,
+        isHighRiskPermitType,
+        computeDurationPercentile,
+        computeAssetHotspots,
+        computeMaintenanceMix,
+        normalizeUserActorKey,
+        computeUserCreatorPerformance,
+        computeUserSignerPerformance,
         TAT_SLA_TARGETS
       } from './src/features/dashboard/reports/reportConstants';
       export {
@@ -52,6 +61,15 @@ const {
   calculateGranularPermitTat,
   calculateIsolationTat,
   convertSapToReportRecords,
+  formatPermitStatusLabel,
+  isPermitOverdue,
+  isHighRiskPermitType,
+  computeDurationPercentile,
+  computeAssetHotspots,
+  computeMaintenanceMix,
+  normalizeUserActorKey,
+  computeUserCreatorPerformance,
+  computeUserSignerPerformance,
   TAT_SLA_TARGETS,
   auditLogApi,
   isPermitAuditLog,
@@ -692,4 +710,262 @@ test('Audit log classification accurately separates Permit No vs Isolation No vs
   assert.equal(isolations.length, 6, 'Exact 6 isolation events separated');
   assert.equal(isoCerts.length, 3, 'Exact 3 isolation certificate events separated');
   assert.equal(isoItems.length, 3, 'Exact 3 isolation item normalization events separated');
+});
+
+test('MIS & TAT integrity: unmeasured permits do not fabricate 31s/10s/6s/11s/9s or 15m/45m/25m defaults', () => {
+  const unmeasuredClosedPermit = {
+    Permit_No: 'PTW0000888',
+    PermitType: 'HOT',
+    Status: 'CLSD',
+    Erdat: '2026-11-20',
+    Erzet: '08:00:00',
+  };
+
+  const granular = calculateGranularPermitTat(unmeasuredClosedPermit);
+  assert.equal(granular.isAuditSynced, false);
+  assert.equal(granular.dataSource, 'unmeasured');
+  assert.equal(granular.tat1Sec, -1);
+  assert.equal(granular.issuanceTatSec, -1);
+  assert.equal(granular.closingTatSec, -1);
+  assert.equal(granular.issuanceTatFormatted, '—');
+  assert.equal(granular.closingTatFormatted, '—');
+
+  const phaseTat = calculatePermitTat(unmeasuredClosedPermit);
+  assert.equal(phaseTat.isMeasured, false);
+  assert.equal(phaseTat.creationTatMin, undefined);
+  assert.equal(phaseTat.approvalTatMin, undefined);
+  assert.equal(phaseTat.closingTatMin, undefined);
+  assert.equal(phaseTat.totalTat, '—');
+
+  // Draft permit must not mark pending steps as completed
+  const draftGranular = calculateGranularPermitTat({
+    Permit_No: 'PTW0000889',
+    PermitType: 'HOT',
+    Status: 'CRTD',
+    Erdat: '2026-11-20',
+    Erzet: '09:00:00',
+  });
+  assert.notEqual(draftGranular.steps[0].status, 'completed');
+  assert.equal(draftGranular.steps[4].status, 'pending');
+});
+
+test('MIS helpers: status labels, overdue detection, high-risk flags, percentiles & isolation enrichment', () => {
+  assert.equal(formatPermitStatusLabel('ACTV').label, 'Active on Floor');
+  assert.equal(formatPermitStatusLabel('ACCL').group, 'CLOSURE');
+  assert.equal(isHighRiskPermitType('COLD', []), false);
+  assert.equal(isHighRiskPermitType('COLD', ['HOT']), true);
+  assert.equal(isHighRiskPermitType('CSE', []), true);
+
+  const now = new Date('2026-11-26T12:00:00');
+  assert.equal(
+    isPermitOverdue({ Status: 'ACTV', ValidToD: '2026-11-25', ValidToT: '18:00:00' }, now),
+    true
+  );
+  assert.equal(
+    isPermitOverdue({ Status: 'CLSD', ValidToD: '2026-11-25', ValidToT: '18:00:00' }, now),
+    false
+  );
+
+  assert.equal(computeDurationPercentile([10, 20, 30, 40, 100], 50), 30);
+  assert.equal(computeDurationPercentile([10, 20, 30, 40, 100], 90), 76);
+
+  // Direct isolation inherits linked permit plant/dept and avoids hardcoding Electrical Engineering for Mechanical LOTO
+  const recs = convertSapToReportRecords(
+    [
+      {
+        Permit_No: 'PTW0000777',
+        PermitType: 'HOT',
+        Status: 'ACTV',
+        Werks: '1003',
+        ExecDept: 'Piping Maint',
+        AreaLoc: 'Jolva Unit 2',
+        Erdat: '2026-11-26',
+        Erzet: '08:00:00',
+      },
+    ],
+    [
+      {
+        IsolationNo: 'ISO0000777',
+        PermitNo: 'PTW0000777',
+        Status: 'ISOL',
+        RequestedDate: '2026-11-26',
+        _Item: [{ IsolType: 'MECHANICAL', IsolationPoint: 'Pump Suction Valve' }],
+      },
+      {
+        IsolationNo: 'ISO0000778',
+        Status: 'CRTD',
+        RequestedDate: '2026-11-26',
+        _Item: [{ IsolType: 'BLIND_FLANGE', IsolationPoint: 'Line-B' }],
+      },
+    ]
+  );
+
+  const linkedIso = recs.find((r) => r.permitNo === 'ISO0000777');
+  assert.equal(linkedIso.werks, '1003');
+  assert.equal(linkedIso.department, 'Piping Maint');
+
+  const standaloneBlind = recs.find((r) => r.permitNo === 'ISO0000778');
+  assert.equal(standaloneBlind.department, 'Piping & Line Breaking');
+});
+
+test('MIS helpers: computeAssetHotspots & computeMaintenanceMix aggregate hotspots and order mix accurately', () => {
+  const sampleRecords = convertSapToReportRecords(
+    [
+      {
+        Permit_No: 'PTW-A1',
+        PermitType: 'HOT',
+        Status: 'ACTV',
+        Werks: '1002',
+        Tplnr: 'DAJ-CAUSTIC-U1',
+        Auart: 'PM01',
+        Erdat: '2026-11-26',
+        Erzet: '08:00:00',
+      },
+      {
+        Permit_No: 'PTW-A2',
+        PermitType: 'COLD',
+        _WorkType: [{ WorkType: 'CSE' }],
+        Status: 'ACTV',
+        Werks: '1002',
+        Tplnr: 'DAJ-CAUSTIC-U1',
+        Auart: 'PM02',
+        Erdat: '2026-11-26',
+        Erzet: '09:00:00',
+      },
+      {
+        Permit_No: 'PTW-B1',
+        PermitType: 'COLD',
+        Status: 'CLSD',
+        Werks: '1002',
+        Tplnr: 'DAJ-FLAKER-U2',
+        Auart: 'PM03',
+        Erdat: '2026-11-26',
+        Erzet: '10:00:00',
+      },
+      {
+        Permit_No: 'PTW-N1',
+        PermitType: 'ELCT',
+        Status: 'CRTD',
+        Werks: '1002',
+        Tplnr: 'DAJ-SUBSTATION',
+        Qmart: 'M1',
+        Qmnum: '10004411',
+        Erdat: '2026-11-26',
+        Erzet: '11:00:00',
+      },
+      {
+        Permit_No: 'PTW-R1',
+        PermitType: 'COLD',
+        Status: 'ACTV',
+        Werks: '1002',
+        AreaLoc: 'Tank Farm',
+        Erdat: '2026-11-26',
+        Erzet: '12:00:00',
+      },
+    ],
+    []
+  );
+
+  const hotspots = computeAssetHotspots(sampleRecords, 5);
+  assert.equal(hotspots[0].assetKey, 'DAJ-CAUSTIC-U1');
+  assert.equal(hotspots[0].totalCount, 2);
+  assert.equal(hotspots[0].highRiskCount, 2);
+  assert.equal(hotspots[0].breakdownCount, 1);
+
+  const mix = computeMaintenanceMix(sampleRecords);
+  assert.equal(mix.totalPermits, 5);
+  assert.equal(mix.correctiveCount, 1);
+  assert.equal(mix.preventiveCount, 1);
+  assert.equal(mix.shutdownCount, 1);
+  assert.equal(mix.notificationCount, 1);
+  assert.equal(mix.blankOrRoutineCount, 1);
+});
+
+test('User performance helpers aggregate creator counts, outcomes, compliance, and signer turnaround times accurately', () => {
+  assert.deepEqual(normalizeUserActorKey('Verti VERTIF-V (VERTIF-V)'), {
+    userId: 'VERTIF-V',
+    displayLabel: 'Verti VERTIF-V (VERTIF-V)',
+  });
+  assert.deepEqual(normalizeUserActorKey('appr_01'), {
+    userId: 'APPR_01',
+    displayLabel: 'appr_01',
+  });
+  assert.equal(normalizeUserActorKey('SAP'), null);
+
+  const records = convertSapToReportRecords(
+    [
+      {
+        Permit_No: 'PTW-U1',
+        PermitType: 'HOT',
+        Status: 'CLSD',
+        Werks: '1002',
+        Ernam: 'VERTIF-V',
+        PermitIssuer: 'Verti VERTIF-V (VERTIF-V)',
+        Erdat: '2026-11-26',
+        Erzet: '09:00:00',
+        VerifiedBy: 'SAFETY_V',
+        VerifiedDate: '2026-11-26',
+        VerifiedTime: '09:10:00',
+        ApprovedBy: 'APPR_MGR',
+        ApprovedDate: '2026-11-26',
+        ApprovedTime: '09:25:00',
+        IssuedBy: 'VERTIF-V',
+        IssuedDate: '2026-11-26',
+        IssuedTime: '09:30:00',
+        IsolationRequired: 'X',
+        IsolationNo: 'ISO-101',
+        GasTestRequired: 'X',
+      },
+      {
+        Permit_No: 'PTW-U2',
+        PermitType: 'HOT',
+        Status: 'REJT',
+        Werks: '1002',
+        Ernam: 'VERTIF-V',
+        Erdat: '2026-11-27',
+        Erzet: '10:00:00',
+      },
+      {
+        Permit_No: 'PTW-U3',
+        PermitType: 'COLD',
+        Status: 'ACTV',
+        Werks: '1002',
+        Ernam: 'OP_ENG2',
+        Erdat: '2026-11-27',
+        Erzet: '08:00:00',
+        ApprovedBy: 'APPR_MGR',
+        ApprovedDate: '2026-11-27',
+        ApprovedTime: '08:20:00',
+      },
+    ],
+    []
+  );
+
+  const creators = computeUserCreatorPerformance(records);
+  assert.equal(creators.length, 2);
+  assert.equal(creators[0].userId, 'VERTIF-V');
+  assert.equal(creators[0].displayName, 'Verti VERTIF-V (VERTIF-V)');
+  assert.equal(creators[0].totalCreated, 2);
+  assert.equal(creators[0].sharePct, 67);
+  assert.equal(creators[0].highRiskCount, 2);
+  assert.equal(creators[0].closedCount, 1);
+  assert.equal(creators[0].rejectedCount, 1);
+  assert.equal(creators[0].rejectionRatePct, 50);
+  assert.equal(creators[0].compliancePct, 100);
+  // calculatePermitTat approval window: Verified (09:10) -> Issued (09:30) = 20m
+  assert.equal(creators[0].avgApprovalTatMin, 20);
+
+  assert.equal(creators[1].userId, 'OP_ENG2');
+  assert.equal(creators[1].totalCreated, 1);
+  assert.equal(creators[1].activeCount, 1);
+  assert.equal(creators[1].compliancePct, null);
+
+  const signers = computeUserSignerPerformance(records);
+  const apprMgr = signers.find((s) => s.userId === 'APPR_MGR');
+  assert.ok(apprMgr);
+  assert.equal(apprMgr.approvedCount, 2);
+  assert.equal(apprMgr.totalActions, 2);
+  assert.equal(apprMgr.records.length, 2);
+  // PTW-U1: verified 09:10 -> approved 09:25 (15m); PTW-U3: created 08:00 -> approved 08:20 (20m); avg = 18m
+  assert.equal(apprMgr.avgResponseMin, 18);
 });

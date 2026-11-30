@@ -478,7 +478,8 @@ export function SiteProcedureStep({
               const isRequired = 'required' in field && field.required;
               const isDateTime = 'datetime' in field;
               const isPhone = field.code === 'FWCT' || field.code === 'SBCT' || ('phone' in field && Boolean((field as any).phone));
-              const maxLen = isPhone ? 16 : 'user' in field ? 12 : 'reference' in field ? 30 : 255;
+              const isReference = 'reference' in field && Boolean((field as any).reference);
+              const maxLen = isPhone ? 16 : 'user' in field ? 12 : isReference ? 30 : 255;
               let value = plan.fields[field.code] || '';
               if (field.code === 'FWNM' && !value && plan.fields.FWAT) value = plan.fields.FWAT;
               if (field.code === 'SBNM' && !value && plan.fields.STBY) value = plan.fields.STBY;
@@ -487,6 +488,8 @@ export function SiteProcedureStep({
               const hasPhoneInput = isPhone && phoneTrimmed.length > 0 && phoneTrimmed !== '0';
               const phoneValidation = isPhone ? validatePhoneNumber(phoneTrimmed, false) : { isValid: true, digitCount: 0 };
               const isPhoneValid = !hasPhoneInput || phoneValidation.isValid;
+              const refLength = value.trim().length;
+              const isRefTooLong = isReference && refLength > 30;
 
               let placeholder = `Enter ${field.label.toLowerCase()}...`;
               if (field.code === 'FWNM') placeholder = 'Enter fire watch person name (Mandatory for Hot Work)...';
@@ -526,6 +529,22 @@ export function SiteProcedureStep({
                             : '10 digits (default: 0)'}
                         </span>
                       )}
+                      {isReference && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold ${
+                            isRefTooLong
+                              ? 'bg-rose-100 text-rose-700'
+                              : refLength >= 26
+                              ? 'bg-amber-100 text-amber-800'
+                              : refLength > 0
+                              ? 'bg-sky-100 text-[#006398]'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                          title="SAP _Safety.ReferenceNo maximum length is 30 characters"
+                        >
+                          {refLength > 0 ? `${refLength}/30 chars` : 'Max 30 chars'}
+                        </span>
+                      )}
                       <span className="font-mono text-[10px] text-slate-400">
                         Code: {field.code}
                       </span>
@@ -552,6 +571,8 @@ export function SiteProcedureStep({
                           ? isPhoneValid
                             ? 'border-emerald-400 focus:border-emerald-500 pr-8'
                             : 'border-rose-400 focus:border-rose-500 bg-rose-50/20 pr-8'
+                          : isRefTooLong
+                          ? 'border-rose-400 focus:border-rose-500 bg-rose-50/20'
                           : ''
                       }`}
                     />
@@ -567,6 +588,14 @@ export function SiteProcedureStep({
                       </div>
                     )}
                   </div>
+                  {isRefTooLong && (
+                    <p className="mt-1 text-[11px] text-rose-600 font-sans flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[13px]">error</span>
+                      <span>
+                        Exceeds SAP ReferenceNo limit (max 30 characters). Shorten by {refLength - 30} character{refLength - 30 === 1 ? '' : 's'}.
+                      </span>
+                    </p>
+                  )}
                   {isPhone && hasPhoneInput && !isPhoneValid && phoneValidation.error && (
                     <p className="mt-1 text-[11px] text-rose-600 font-sans flex items-center gap-1">
                       <span className="material-symbols-outlined text-[13px]">error</span>
@@ -639,12 +668,40 @@ export function SiteProcedureStep({
         <div id="procedure-prep-checklist" className="space-y-3">
           {preparationsFor(types).map((item) => {
             const check = plan.checks[item.code] || { response: '', remarks: '' };
+            const responseOptions = [
+              {
+                value: 'YES' as const,
+                label: 'Reported complete',
+                activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+                inactiveClass: 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300',
+              },
+              {
+                value: 'NO' as const,
+                label: 'Outstanding',
+                activeClass: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+                inactiveClass: 'bg-white text-rose-800 border-rose-200 hover:bg-rose-50 hover:border-rose-300',
+              },
+              {
+                value: 'NA' as const,
+                label: 'Not applicable',
+                activeClass: 'bg-slate-700 text-white border-slate-700 shadow-xs',
+                inactiveClass: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300',
+              },
+            ];
 
             return (
               <div
                 key={item.code}
                 id={`procedure-prep-${item.code}`}
-                className="ptw-card p-3.5 sm:p-4 border-slate-200/90 hover:border-slate-300 transition-all grid gap-3 sm:grid-cols-[1.2fr_180px_1fr] items-center"
+                className={`ptw-card p-3.5 sm:p-4 transition-all grid gap-3 lg:grid-cols-[1.15fr_auto_1fr] items-center ${
+                  check.response === 'YES'
+                    ? 'border-emerald-200/90 bg-emerald-50/15'
+                    : check.response === 'NO'
+                    ? 'border-rose-200/90 bg-rose-50/15'
+                    : check.response === 'NA'
+                    ? 'border-slate-200/90 bg-slate-50/40'
+                    : 'border-amber-200/80 hover:border-slate-300'
+                }`}
               >
                 {/* Preparation Requirement Name & Doc Reference */}
                 <div>
@@ -652,48 +709,54 @@ export function SiteProcedureStep({
                     <span>{item.label}</span>
                     <span className="text-red-500 font-bold">*</span>
                   </div>
-                  <div className="flex items-center gap-2 mt-1">
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">
                     <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
                       Code: {item.code}
                     </span>
                     <span className="text-[11px] text-slate-500 font-sans">
                       Procedure p. {item.page}
                     </span>
+                    {!check.response && (
+                      <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                        Pending assessment
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                {/* Status Dropdown Selector */}
-                <div>
-                  <select
-                    aria-label={item.label + ' response'}
-                    className={`ptw-select font-semibold text-xs ${
-                      check.response === 'YES'
-                        ? 'border-emerald-300 bg-emerald-50/50 text-emerald-800'
-                        : check.response === 'NO'
-                        ? 'border-rose-300 bg-rose-50/50 text-rose-800'
-                        : check.response === 'NA'
-                        ? 'border-slate-300 bg-slate-50 text-slate-700'
-                        : 'border-amber-300 bg-amber-50/30 text-amber-800'
-                    }`}
-                    value={check.response}
-                    onChange={(event) =>
-                      onChange({
-                        ...plan,
-                        checks: {
-                          ...plan.checks,
-                          [item.code]: {
-                            ...check,
-                            response: event.target.value as typeof check.response
-                          }
+                {/* Open Inline Selectable Response Options */}
+                <div
+                  role="group"
+                  aria-label={item.label + ' response'}
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {responseOptions.map((opt) => {
+                    const isSelected = check.response === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() =>
+                          onChange({
+                            ...plan,
+                            checks: {
+                              ...plan.checks,
+                              [item.code]: {
+                                ...check,
+                                response: isSelected ? '' : opt.value
+                              }
+                            }
+                          })
                         }
-                      })
-                    }
-                  >
-                    <option value="">Pending assessment</option>
-                    <option value="YES">Reported complete</option>
-                    <option value="NO">Outstanding</option>
-                    <option value="NA">Not applicable</option>
-                  </select>
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer select-none whitespace-nowrap ${
+                          isSelected ? opt.activeClass : opt.inactiveClass
+                        }`}
+                      >
+                        {isSelected ? `✓ ${opt.label}` : opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* Remarks & Evidence Input */}

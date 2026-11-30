@@ -125,6 +125,30 @@ export function toPermitReferenceFields(row: WorkReference) {
   };
 }
 
+/**
+ * Determines whether the Permit Header short text input should display and bind
+ * SAP Notification short text (QMTXT) instead of Maintenance Order short text (KTEXT).
+ */
+export function isNotificationHeaderTextMode(params: {
+  referenceSource?: string | null;
+  selectionSource?: string | null;
+  isBlankPermit?: boolean;
+  qmnum?: string | null;
+  aufnr?: string | null;
+}): boolean {
+  if (params.referenceSource === 'NOTIFICATION' || params.selectionSource === 'NOTIFICATION') {
+    return true;
+  }
+  if (params.referenceSource === 'ORDER' || params.selectionSource === 'ORDER') {
+    return false;
+  }
+  if (params.isBlankPermit) {
+    return false;
+  }
+  const trimmedAufnr = (params.aufnr || '').trim().toUpperCase();
+  return Boolean((params.qmnum || '').trim()) && (!trimmedAufnr || trimmedAufnr === 'BLANK PERMIT' || trimmedAufnr === '-');
+}
+
 function parseReference(value: unknown): WorkReference {
   if (!value || typeof value !== 'object') throw new Error('SAP returned an unexpected work reference response.');
   const row = value as Record<string, unknown>;

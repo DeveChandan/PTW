@@ -5,6 +5,7 @@ import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/type
 import { sitePermitApi } from '../../core/api/modules/sitePermit.api';
 import { ProcedureGuidance } from './SiteProcedureStep';
 import { PERMIT_CATEGORIES, PROCEDURE } from '../../core/ptw/siteProcedure';
+import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { SectionCard } from '../../shared/components/SectionCard';
 import { PermitDisplayWorkspace } from './PermitDisplayWorkspace';
 import { ShiftRenewalModal } from './ShiftRenewalModal';
@@ -227,7 +228,7 @@ export function PermitProcedureWorkspace({
     return <PermitDisplayWorkspace user={user} onBack={onBack} />;
   }
 
-  const [plant, setPlant] = useState(user?.plant || '');
+  const [plant, setPlant] = useState(getDefaultPlantFilter(user?.plant));
   const [search, setSearch] = useState('');
   const [permits, setPermits] = useState<PermitInfoRecord[]>([]);
   const [permit, setPermit] = useState<PermitDeepInsertResponse | null>(null);
@@ -286,7 +287,7 @@ export function PermitProcedureWorkspace({
       : permit?.[active];
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 font-sans">
+    <div className="w-full px-3 sm:px-6 lg:px-8 2xl:px-10 py-5 sm:py-6 space-y-6 font-sans">
       {/* 1. Header Bar */}
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
@@ -356,13 +357,17 @@ export function PermitProcedureWorkspace({
         >
           <div>
             <label className="block text-slate-600 font-semibold mb-1">Plant (Werks)</label>
-            <input
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs focus:bg-white focus:outline-none focus:border-[#006398]"
+            <select
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs focus:bg-white focus:outline-none focus:border-[#006398] cursor-pointer"
               value={plant}
-              maxLength={4}
-              placeholder="e.g. 1000"
-              onChange={(event) => setPlant(event.target.value.toUpperCase())}
-            />
+              onChange={(event) => setPlant(event.target.value)}
+            >
+              {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="sm:col-span-2">
             <label className="block text-slate-600 font-semibold mb-1">

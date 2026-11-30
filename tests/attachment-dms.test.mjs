@@ -12,6 +12,8 @@ const bundleResult = await build({
         MAX_ATTACHMENT_SIZE_BYTES,
         DMS_ACTION_NAMESPACE,
         formatFileSize,
+        resolvePreviewMimeType,
+        mergeUniquePendingFiles,
         formatGasTestObjectId,
         base64ToBlob
       } from './src/core/api/modules/attachment.api';
@@ -45,6 +47,8 @@ const {
   MAX_ATTACHMENT_SIZE_BYTES,
   DMS_ACTION_NAMESPACE,
   formatFileSize,
+  resolvePreviewMimeType,
+  mergeUniquePendingFiles,
   formatGasTestObjectId,
   base64ToBlob,
   ODATA_ENTITIES
@@ -156,4 +160,30 @@ test('Attachment CMIS/DMS: base64ToBlob decodes correctly in browser environment
     assert.equal(blob.type, 'text/plain');
     assert.equal(blob.size, sampleText.length);
   }
+});
+
+test('Attachment CMIS/DMS: resolvePreviewMimeType infers MIME types for staged document upload previews', () => {
+  assert.equal(resolvePreviewMimeType('Vendor Balance Confirmation User Manual.pdf', ''), 'application/pdf');
+  assert.equal(resolvePreviewMimeType('diagram.PDF', 'application/octet-stream'), 'application/pdf');
+  assert.equal(resolvePreviewMimeType('photo.png', ''), 'image/png');
+  assert.equal(resolvePreviewMimeType('scan.JPG', ''), 'image/jpeg');
+  assert.equal(resolvePreviewMimeType('checklist.docx', ''), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.equal(resolvePreviewMimeType('manual.pdf', 'application/pdf'), 'application/pdf');
+  assert.equal(resolvePreviewMimeType('unknown.bin', ''), 'application/octet-stream');
+});
+
+test('Attachment CMIS/DMS: mergeUniquePendingFiles stages confirmation queue entries and deduplicates by name + size', () => {
+  const existing = [{ name: 'manual.pdf', size: 1200 }];
+  const incoming = [
+    { name: 'manual.pdf', size: 1200 },
+    { name: 'diagram.png', size: 4500 },
+    { name: 'manual.pdf', size: 1800 },
+  ];
+  const result = mergeUniquePendingFiles(existing, incoming);
+  assert.equal(result.addedCount, 2);
+  assert.equal(result.omittedCount, 1);
+  assert.deepEqual(
+    result.merged.map((f) => `${f.name}:${f.size}`),
+    ['manual.pdf:1200', 'diagram.png:4500', 'manual.pdf:1800']
+  );
 });

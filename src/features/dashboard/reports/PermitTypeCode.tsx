@@ -64,12 +64,12 @@ export const PermitTypeCode: React.FC<PermitTypeCodeProps> = ({
 
   const dynamicMatrixTitle = useMemo(() => {
     if (workTypeMode === 'with-additional') {
-      return 'Permit Category Cross-Tabulation (Primary + Additional Applicable Categories · SAP _WorkType)';
+      return 'Permit Category Cross-Tabulation (Primary + Additional Work Categories)';
     }
     if (workTypeMode === 'additional-only') {
-      return 'Additional Applicable Work Categories Cross-Tabulation (SAP _WorkType Only)';
+      return 'Additional Applicable Work Categories Cross-Tabulation';
     }
-    return 'Permit Category / Type Cross-Tabulation (SAP Config OData - Primary / Actual)';
+    return 'Permit Category / Type Cross-Tabulation (Primary Permit Type)';
   }, [workTypeMode]);
 
   return (
@@ -86,11 +86,11 @@ export const PermitTypeCode: React.FC<PermitTypeCodeProps> = ({
             </h3>
             <div className="flex items-center gap-2 flex-wrap mt-1">
               <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-blue-100 text-[#006398] border border-blue-200">
-                {actualCount} Primary / Actual (SAP Config OData)
+                {actualCount} Primary Permits
               </span>
               {additionalCount > 0 && (
                 <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                  +{additionalCount} Active Categories · _WorkType Active (additional)
+                  +{additionalCount} Additional Work Categories
                 </span>
               )}
             </div>

@@ -15,6 +15,8 @@ interface GasTesterWorkspaceProps {
 export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, onBack }) => {
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingPending, setLoadingPending] = useState<boolean>(false);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [gasTests, setGasTests] = useState<GasTestRecord[]>([]);
   const [pendingPermits, setPendingPermits] = useState<PermitInfoRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -31,6 +33,19 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [permitStatusFilter, setPermitStatusFilter] = useState<'ALL' | 'AWAITING' | 'DANGER' | 'WARNING' | 'SAFE'>('ALL');
   const [copiedPermit, setCopiedPermit] = useState<string | null>(null);
+
+  // SAP Date Range Filter for GasTest API queries (Default: Last 1 Week)
+  const formatLocalYmd = (d: Date) => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const [datePreset, setDatePreset] = useState<'ALL' | 'LAST_WEEK' | 'TODAY' | 'THIS_MONTH' | 'LAST_30_DAYS' | 'CUSTOM'>('LAST_WEEK');
+  const [dateFrom, setDateFrom] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 7);
+    return formatLocalYmd(d);
+  });
+  const [dateTo, setDateTo] = useState<string>(() => formatLocalYmd(new Date()));
 
   // Pagination State for Main Register
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -52,7 +67,7 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
   useEffect(() => {
     setCurrentPage(1);
     setPageJumpInput('1');
-  }, [searchQuery, typeFilter, levelFilter, statusFilter, permitStatusFilter, viewMode]);
+  }, [searchQuery, typeFilter, levelFilter, statusFilter, permitStatusFilter, viewMode, dateFrom, dateTo]);
 
   // Reset pending queue pagination on search or sort change
   useEffect(() => {
@@ -80,6 +95,11 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     }
   };
 
+  const getTodayYmd = (): string => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  };
+
   // New Gas Test Form State
   const [formPermitNo, setFormPermitNo] = useState<string>('');
   const [formTestSeq, setFormTestSeq] = useState<string>('1');
@@ -88,7 +108,7 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
   const [formLocation, setFormLocation] = useState<string>('');
   const [formMeterType, setFormMeterType] = useState<string>('MULTI_GAS');
   const [formMeterId, setFormMeterId] = useState<string>('MTR-GFL-014');
-  const [formCalibDate, setFormCalibDate] = useState<string>('');
+  const [formCalibDate, setFormCalibDate] = useState<string>(() => getTodayYmd());
   // Free text input states for gas values (allows free typing without number spinner arrows)
   const [formO2Str, setFormO2Str] = useState<string>('20.9');
   const [formLelStr, setFormLelStr] = useState<string>('0.0');
@@ -103,6 +123,8 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
   const [formRemarks, setFormRemarks] = useState<string>('INITIAL GAS TEST');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isHotWorkMode, setIsHotWorkMode] = useState<boolean>(false);
+  const [selectedPermitContext, setSelectedPermitContext] = useState<PermitInfoRecord | null>(null);
+  const [isVerifyingPermit, setIsVerifyingPermit] = useState<boolean>(false);
 
   // Safe numerical parser for free text gas concentration inputs
   const parseGasNum = (val: string, fallback = 0): number => {
@@ -124,54 +146,195 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     }
   }, [showCreateModal, selectedRecord]);
 
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const workspaceAbortRef = useRef<AbortController | null>(null);
+  const permitLookupAbortRef = useRef<AbortController | null>(null);
 
-  // Load live tests from SAP
-  const loadGasTests = async (permitFilter?: string) => {
-    abortControllerRef.current?.abort();
+  const isCanceledError = (err: unknown, signal?: AbortSignal) => {
+    if (signal?.aborted) return true;
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: string; code?: string };
+    return e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED';
+  };
+
+  // Coordinated workspace fetch: executes GasTest (date-range filtered) + INTD Pending Permits in parallel with shared AbortController
+  const loadWorkspaceData = async (options?: {
+    background?: boolean;
+    permitFilter?: string;
+    overrideDateFrom?: string;
+    overrideDateTo?: string;
+  }) => {
+    workspaceAbortRef.current?.abort();
     const controller = new AbortController();
-    abortControllerRef.current = controller;
-    setLoading(true);
+    workspaceAbortRef.current = controller;
+
+    const effDateFrom = options?.overrideDateFrom !== undefined ? options.overrideDateFrom : dateFrom;
+    const effDateTo = options?.overrideDateTo !== undefined ? options.overrideDateTo : dateTo;
+
+    if (effDateFrom && effDateTo && effDateFrom > effDateTo) {
+      showNotification('warning', 'From date cannot be later than To date.');
+      return;
+    }
+
+    const background = Boolean(options?.background);
+    if (!background) {
+      setLoading(true);
+    } else {
+      setIsRefreshing(true);
+    }
+    setLoadingPending(true);
+
     try {
-      const data = await gasTesterApi.list(permitFilter, controller.signal);
-      if (!controller.signal.aborted) {
-        setGasTests(data);
+      const [gasResult, pendingResult] = await Promise.allSettled([
+        gasTesterApi.list(options?.permitFilter, controller.signal, {
+          top: 250,
+          orderBy: 'TestDate desc,TestTime desc',
+          dateFrom: effDateFrom || undefined,
+          dateTo: effDateTo || undefined
+        }),
+        gasTesterApi.listPendingPermits(user?.plant, controller.signal)
+      ]);
+
+      if (controller.signal.aborted) return;
+
+      const errors: string[] = [];
+
+      if (gasResult.status === 'fulfilled') {
+        setGasTests(gasResult.value);
+      } else if (!isCanceledError(gasResult.reason, controller.signal)) {
+        const msg = gasResult.reason instanceof Error
+          ? gasResult.reason.message
+          : 'Failed to fetch gas test records from SAP Gateway.';
+        errors.push(msg);
+        if (!background) setGasTests([]);
       }
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        console.warn('[GasTesterWorkspace] SAP query failed:', err);
-        setGasTests([]);
-        showNotification(
-          'error',
-          err instanceof Error ? err.message : 'Failed to fetch gas test records from SAP Gateway.'
+
+      if (pendingResult.status === 'fulfilled') {
+        setPendingPermits(pendingResult.value);
+      } else if (!isCanceledError(pendingResult.reason, controller.signal)) {
+        const msg = pendingResult.reason instanceof Error
+          ? pendingResult.reason.message
+          : 'Failed to load pending INTD permits from SAP.';
+        errors.push(msg);
+      }
+
+      if (gasResult.status === 'fulfilled' || pendingResult.status === 'fulfilled') {
+        const now = new Date();
+        setLastSyncedAt(
+          `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
         );
+      }
+
+      if (errors.length > 0) {
+        console.warn('[GasTesterWorkspace] SAP query warnings:', errors);
+        showNotification('error', errors[0]);
       }
     } finally {
       if (!controller.signal.aborted) {
         setLoading(false);
+        setLoadingPending(false);
+        setIsRefreshing(false);
       }
     }
   };
 
-  // Load pending permits in status INTD requiring gas clearance
-  const loadPendingPermits = async () => {
-    setLoadingPending(true);
-    try {
-      const data = await gasTesterApi.listPendingPermits(user?.plant);
-      setPendingPermits(data);
-    } catch (err) {
-      console.warn('[GasTesterWorkspace] Failed to fetch pending INTD permits:', err);
-      setPendingPermits([]);
-    } finally {
-      setLoadingPending(false);
+  const applyDatePreset = (preset: 'ALL' | 'LAST_WEEK' | 'TODAY' | 'THIS_MONTH' | 'LAST_30_DAYS') => {
+    setDatePreset(preset);
+    const now = new Date();
+    let from = '';
+    let to = formatLocalYmd(now);
+
+    if (preset === 'ALL') {
+      from = '';
+      to = '';
+    } else if (preset === 'TODAY') {
+      from = formatLocalYmd(now);
+    } else if (preset === 'LAST_WEEK') {
+      const d = new Date(now);
+      d.setDate(d.getDate() - 7);
+      from = formatLocalYmd(d);
+    } else if (preset === 'THIS_MONTH') {
+      from = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    } else if (preset === 'LAST_30_DAYS') {
+      const d = new Date(now);
+      d.setDate(d.getDate() - 30);
+      from = formatLocalYmd(d);
     }
+
+    setDateFrom(from);
+    setDateTo(to);
+    setCurrentPage(1);
+    void loadWorkspaceData({
+      background: gasTests.length > 0,
+      overrideDateFrom: from,
+      overrideDateTo: to
+    });
   };
 
   useEffect(() => {
-    loadGasTests();
-    loadPendingPermits();
-    return () => abortControllerRef.current?.abort();
+    void loadWorkspaceData();
+    return () => {
+      workspaceAbortRef.current?.abort();
+      permitLookupAbortRef.current?.abort();
+    };
   }, [user?.plant]);
+
+  // Cancellable SAP permit context + next TestSeq verification whenever modal PermitNo changes
+  useEffect(() => {
+    if (!showCreateModal) {
+      permitLookupAbortRef.current?.abort();
+      setIsVerifyingPermit(false);
+      return;
+    }
+    const pNo = formPermitNo.trim().toUpperCase();
+    if (pNo.length < 5) {
+      permitLookupAbortRef.current?.abort();
+      setSelectedPermitContext(null);
+      setIsVerifyingPermit(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      permitLookupAbortRef.current?.abort();
+      const controller = new AbortController();
+      permitLookupAbortRef.current = controller;
+      setIsVerifyingPermit(true);
+
+      const knownPending = pendingPermits.find((p) => (p.Permit_No || '').toUpperCase() === pNo) || null;
+      void Promise.allSettled([
+        knownPending ? Promise.resolve(knownPending) : gasTesterApi.getPermitContext(pNo, controller.signal),
+        gasTesterApi.getNextTestSeq(pNo, controller.signal)
+      ]).then(([permitRes, seqRes]) => {
+        if (controller.signal.aborted) return;
+
+        if (permitRes.status === 'fulfilled') {
+          const ctx = permitRes.value;
+          setSelectedPermitContext(ctx);
+          if (ctx) {
+            if (ctx.AreaLoc && (!formLocation || formLocation === 'General Facility Clearance')) {
+              setFormLocation(ctx.AreaLoc);
+            }
+            if (ctx.PermitType === 'HOT' || ctx.PermitType === 'HW') {
+              setIsHotWorkMode(true);
+            }
+          }
+        }
+
+        if (seqRes.status === 'fulfilled') {
+          const { nextSeq, existingCount } = seqRes.value;
+          setFormTestSeq(nextSeq);
+          setFormTestType(existingCount > 0 ? 'PERIODIC' : 'INITIAL');
+        }
+      }).finally(() => {
+        if (!controller.signal.aborted) {
+          setIsVerifyingPermit(false);
+        }
+      });
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [showCreateModal, formPermitNo]);
 
   // Compute next sequence for a permit
   const handlePermitNoChange = (newPermitNo: string) => {
@@ -194,7 +357,8 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     }
 
     // Auto-populate location & hot work mode if known from pendingPermits
-    const foundPermit = pendingPermits.find(p => (p.Permit_No || '').toUpperCase() === pNo);
+    const foundPermit = pendingPermits.find(p => (p.Permit_No || '').toUpperCase() === pNo) || null;
+    setSelectedPermitContext(foundPermit);
     if (foundPermit) {
       if (foundPermit.AreaLoc && (!formLocation || formLocation === 'General Facility Clearance')) {
         setFormLocation(foundPermit.AreaLoc);
@@ -211,9 +375,9 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     setFormLocation(record.TestLocation || '');
     setFormMeterType(record.MeterType || 'MULTI_GAS');
     setFormMeterId(record.MeterId || 'MTR-GFL-014');
-    setFormCalibDate(record.CalibDate || '');
+    setFormCalibDate(getTodayYmd());
     setFormCert(record.Cert || '');
-    setFormSampleLevel(record.SampleLevel || 'AUTO');
+    setFormSampleLevel('AUTO');
     setFormO2Str(record.O2Pct != null ? String(record.O2Pct) : '20.9');
     setFormLelStr(record.LelPct != null ? String(record.LelPct) : '0.0');
     setFormCoStr(record.CoVal != null ? String(record.CoVal) : '0.0');
@@ -234,6 +398,8 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     }
     setFormTestSeq('1');
     setFormTestType('INITIAL');
+    setFormSampleLevel('AUTO');
+    setFormCalibDate(getTodayYmd());
     setFormRemarks('INITIAL GAS TEST');
     setFormO2Str('20.9');
     setFormLelStr('0.0');
@@ -264,17 +430,19 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     );
   }, [formO2Str, formLelStr, formCoStr, formH2sStr, formOtherGas, formOtherValStr, formOtherUnit, isHotWorkMode]);
 
-  // Check if entered permit explicitly has gas test not required
+  // Check if entered permit explicitly has gas test not required (from live permit context or INTD queue)
   const isPermitGasNotRequired = useMemo(() => {
     const pNo = formPermitNo.trim().toUpperCase();
     if (!pNo) return false;
-    const found = pendingPermits.find(p => (p.Permit_No || '').toUpperCase() === pNo);
+    const found = (selectedPermitContext && (selectedPermitContext.Permit_No || '').toUpperCase() === pNo)
+      ? selectedPermitContext
+      : pendingPermits.find(p => (p.Permit_No || '').toUpperCase() === pNo);
     if (found) {
       const req = (found.GasTestRequired || '').toUpperCase();
       return req === 'N' || req === ' ';
     }
     return false;
-  }, [formPermitNo, pendingPermits]);
+  }, [formPermitNo, pendingPermits, selectedPermitContext]);
 
   // Filtered tests
   const filteredTests = useMemo(() => {
@@ -576,6 +744,8 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     } else {
       handlePermitNoChange('');
       setFormLocation('');
+      setFormSampleLevel('AUTO');
+      setFormCalibDate(getTodayYmd());
       setFormO2Str('20.9');
       setFormLelStr('0.0');
       setFormCoStr('0.0');
@@ -585,19 +755,6 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
       setShowCreateModal(true);
     }
   };
-
-  // Ensure all groups default to expanded
-  useEffect(() => {
-    setExpandedGroups(prev => {
-      const next: Record<string, boolean> = { ...prev };
-      groupedPermits.forEach(g => {
-        if (next[g.permitKey] === undefined) {
-          next[g.permitKey] = true;
-        }
-      });
-      return next;
-    });
-  }, [groupedPermits]);
 
   const toggleGroup = (key: string) => {
     setExpandedGroups(prev => ({
@@ -638,13 +795,17 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
       showNotification('warning', 'Authorized Gas Tester signature confirmation is mandatory.');
       return;
     }
+    if (!formCalibDate || !/^\d{4}-\d{2}-\d{2}$/.test(formCalibDate.trim())) {
+      showNotification('warning', 'Gas Meter Calibration Date is mandatory.');
+      return;
+    }
 
     setIsSubmitting(true);
     setNotification(null);
 
     try {
       const now = new Date();
-      const testDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const testDate = getTodayYmd();
       const testTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
 
       // Automatically determine calibrated level if not overridden
@@ -664,7 +825,7 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
         Cert: formCert ? formCert.trim() : '',
         MeterType: formMeterType.trim() || 'MULTI_GAS',
         MeterId: formMeterId.trim(),
-        CalibDate: formCalibDate && /^\d{4}-\d{2}-\d{2}$/.test(formCalibDate) ? formCalibDate : null,
+        CalibDate: formCalibDate.trim(),
         BumpTestOk: 'Y',
         LelPct: parseGasNum(formLelStr, 0),
         O2Pct: parseGasNum(formO2Str, 20.9),
@@ -679,6 +840,10 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
 
       const result = await gasTesterApi.create(newRecord);
       setGasTests(prev => [result, ...prev.filter(t => !(t.PermitNo === result.PermitNo && t.TestSeq === result.TestSeq))]);
+      if (result.PermitNo) {
+        const createdPermitNo = result.PermitNo.trim().toUpperCase();
+        setPendingPermits(prev => prev.filter(p => (p.Permit_No || '').trim().toUpperCase() !== createdPermitNo));
+      }
 
       // Upload and link staged attachments to SAP DMS for this Gas Test
       if (stagedGasAttachments.length > 0 && result.PermitNo) {
@@ -705,8 +870,7 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
         'success',
         `Gas test record #${result.TestSeq} for ${result.PermitNo || 'General Facility'} successfully submitted to SAP S/4HANA!`
       );
-      void loadPendingPermits();
-      void loadGasTests();
+      void loadWorkspaceData({ background: true });
     } catch (err) {
       showNotification(
         'error',
@@ -717,8 +881,21 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
     }
   };
 
+  // Close gas test modals on Escape key
+  useEffect(() => {
+    if (!showCreateModal && !selectedRecord) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (selectedRecord) setSelectedRecord(null);
+        else if (showCreateModal && !isSubmitting) setShowCreateModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showCreateModal, selectedRecord, isSubmitting]);
+
   return (
-    <div className="mx-auto max-w-[1536px] px-3 sm:px-6 py-4 space-y-3.5 font-sans">
+    <div className="w-full px-3 sm:px-6 lg:px-8 2xl:px-10 py-4 space-y-3.5 font-sans">
       {/* ========================================================================= */}
       {/* 1. TOP HEADER & COMMAND BAR */}
       {/* ========================================================================= */}
@@ -774,20 +951,26 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
             <span>{showGuidelines ? 'Hide Gas Limits' : 'Gas Safety Limits'}</span>
           </button>
 
+          {lastSyncedAt && (
+            <span className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/80 text-[10px] font-mono text-slate-500">
+              <span className={`w-1.5 h-1.5 rounded-full ${isRefreshing || loading ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
+              <span>Synced {lastSyncedAt}</span>
+            </span>
+          )}
+
           <button
             type="button"
-            disabled={loading || loadingPending}
+            disabled={loading || isRefreshing}
             onClick={() => {
-              void loadGasTests();
-              void loadPendingPermits();
+              void loadWorkspaceData({ background: gasTests.length > 0 || pendingPermits.length > 0 });
             }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs hover:border-[#006398] hover:text-[#006398] disabled:opacity-50 transition"
             title="Reload from SAP Gateway"
           >
-            <span className={`material-symbols-outlined text-[16px] ${loading || loadingPending ? 'animate-spin' : ''}`}>
+            <span className={`material-symbols-outlined text-[16px] ${loading || isRefreshing || loadingPending ? 'animate-spin' : ''}`}>
               refresh
             </span>
-            <span className="hidden sm:inline">Refresh</span>
+            <span className="hidden sm:inline">{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
           </button>
 
           <button
@@ -1229,6 +1412,87 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
           </div>
         </div>
 
+        {/* Date Range Filter Bar (SAP OData V4 TestDate ge ... and TestDate le ...) */}
+        <div className="pt-2 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+              <span className="material-symbols-outlined text-[15px] text-[#006398]">calendar_month</span>
+              <span>Test Date:</span>
+            </span>
+            {[
+              { id: 'ALL', label: 'All Dates' },
+              { id: 'LAST_WEEK', label: 'Last 1 Week' },
+              { id: 'TODAY', label: 'Today' },
+              { id: 'THIS_MONTH', label: 'This Month' },
+              { id: 'LAST_30_DAYS', label: 'Last 30 Days' }
+            ].map((p) => {
+              const isSelected = datePreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyDatePreset(p.id as any)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+                    isSelected
+                      ? 'bg-[#006398] text-white border-[#006398] shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {datePreset !== 'ALL' && (dateFrom || dateTo) && (
+              <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-lg bg-sky-50 text-[#006398] border border-sky-200">
+                Range: {dateFrom || '...'} → {dateTo || '...'}
+              </span>
+            )}
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 text-xs">
+              <span className="text-[10px] uppercase font-bold text-slate-400">From:</span>
+              <input
+                type="date"
+                aria-label="Gas test filter from date"
+                value={dateFrom}
+                max={dateTo || undefined}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDatePreset('CUSTOM');
+                  setDateFrom(val);
+                  setCurrentPage(1);
+                  void loadWorkspaceData({
+                    background: gasTests.length > 0,
+                    overrideDateFrom: val,
+                    overrideDateTo: dateTo
+                  });
+                }}
+                className="text-slate-700 bg-transparent font-mono outline-hidden cursor-pointer"
+              />
+              <span className="text-[10px] uppercase font-bold text-slate-400 ml-1">To:</span>
+              <input
+                type="date"
+                aria-label="Gas test filter to date"
+                value={dateTo}
+                min={dateFrom || undefined}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDatePreset('CUSTOM');
+                  setDateTo(val);
+                  setCurrentPage(1);
+                  void loadWorkspaceData({
+                    background: gasTests.length > 0,
+                    overrideDateFrom: dateFrom,
+                    overrideDateTo: val
+                  });
+                }}
+                className="text-slate-700 bg-transparent font-mono outline-hidden cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+
         {/* Sub-bar: Status Tabs & View Modes */}
         <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
           {/* Quick Permit Status Filter Pills */}
@@ -1435,7 +1699,7 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
           </div>
         </div>
 
-        {loading ? (
+        {loading && gasTests.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-14 text-slate-500 gap-2.5">
             <div className="w-7 h-7 border-2 border-[#006398] border-t-transparent rounded-full animate-spin"></div>
             <span className="text-xs font-mono font-semibold">Querying SAP S/4HANA OData GasTest records...</span>
@@ -1463,7 +1727,7 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
               </div>
             ) : (
               paginatedGroupedPermits.map((group) => {
-                const isExpanded = expandedGroups[group.permitKey] !== false;
+                const isExpanded = Boolean(expandedGroups[group.permitKey]);
 
                 // Specialized Card for pending initial test
                 if (group.isPendingInitialTest) {
@@ -2048,9 +2312,11 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
       {showCreateModal &&
         createPortal(
           <div
+            role="dialog"
+            aria-modal="true"
             className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
             onClick={(e) => {
-              if (e.target === e.currentTarget) setShowCreateModal(false);
+              if (e.target === e.currentTarget && !isSubmitting) setShowCreateModal(false);
             }}
           >
             <div
@@ -2135,6 +2401,18 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
                         <span className="material-symbols-outlined text-[14px]">block</span>
                         <span>Gas test is not required for permit {formPermitNo.trim().toUpperCase()} (GasTestRequired: 'N'). Recording is not allowed.</span>
                       </p>
+                    ) : isVerifyingPermit ? (
+                      <p className="text-[10px] text-[#006398] mt-1 flex items-center gap-1 font-mono font-semibold">
+                        <span className="material-symbols-outlined text-[13px] animate-spin">progress_activity</span>
+                        <span>Verifying live permit status &amp; next TestSeq in SAP...</span>
+                      </p>
+                    ) : selectedPermitContext && (selectedPermitContext.Permit_No || '').toUpperCase() === formPermitNo.trim().toUpperCase() ? (
+                      <p className="text-[10px] text-emerald-700 mt-1 flex items-center gap-1 font-mono font-semibold">
+                        <span className="material-symbols-outlined text-[13px]">verified</span>
+                        <span>
+                          SAP Permit Verified ({selectedPermitContext.Status} · {selectedPermitContext.PermitType || 'PTW'} · Freq {selectedPermitContext.GasTestFreqHr || '2'}h)
+                        </span>
+                      </p>
                     ) : !formPermitNo.trim() ? (
                       <p className="text-[10px] text-amber-600 mt-1 flex items-center gap-1 font-medium">
                         <span className="material-symbols-outlined text-[13px]">info</span>
@@ -2169,35 +2447,62 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
                   </div>
 
                   {/* Auto-Calibrated Sampling Level from Gas Concentrations & Physical Vapor Densities */}
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-slate-800">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-[18px] text-[#006398]">layers</span>
-                      <div>
+                  {(() => {
+                    const autoLevel = liveFormAssessment.calibratedLevel?.level || 'MID';
+                    const isManualOverride = Boolean(formSampleLevel && formSampleLevel !== 'AUTO');
+                    const postedLevel = isManualOverride ? formSampleLevel : autoLevel;
+                    return (
+                      <div className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-2.5 rounded-xl border text-slate-800 ${
+                        isManualOverride
+                          ? 'bg-amber-50/70 border-amber-200'
+                          : 'bg-blue-50/80 border-blue-200'
+                      }`}>
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-800 text-xs">Auto-Calibrated Sampling Level:</span>
-                          <span className="font-mono font-bold text-[11px] px-2 py-0.5 rounded-md bg-[#006398] text-white">
-                            {liveFormAssessment.calibratedLevel?.badge || '◆ MID (Breathing Zone)'}
-                          </span>
+                          <span className={`material-symbols-outlined text-[18px] ${isManualOverride ? 'text-amber-700' : 'text-[#006398]'}`}>layers</span>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-slate-800 text-xs">
+                                {isManualOverride ? 'Sampling Level (Manual Override):' : 'Auto-Calibrated Sampling Level:'}
+                              </span>
+                              <span className={`font-mono font-bold text-[11px] px-2 py-0.5 rounded-md text-white ${
+                                isManualOverride ? 'bg-amber-700' : 'bg-[#006398]'
+                              }`}>
+                                {isManualOverride
+                                  ? `${postedLevel} (Auto suggested: ${autoLevel})`
+                                  : (liveFormAssessment.calibratedLevel?.badge || '◆ MID (Breathing Zone)')}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-600 mt-0.5">
+                              {liveFormAssessment.calibratedLevel?.reason}
+                            </p>
+                          </div>
                         </div>
-                        <p className="text-[10px] text-slate-600 mt-0.5">
-                          {liveFormAssessment.calibratedLevel?.reason}
-                        </p>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isManualOverride && (
+                            <button
+                              type="button"
+                              onClick={() => setFormSampleLevel('AUTO')}
+                              className="text-[10px] font-bold text-[#006398] hover:underline px-1.5 py-1 cursor-pointer"
+                              title="Switch back to automatic gas stratification detection"
+                            >
+                              Use Auto ({autoLevel})
+                            </button>
+                          )}
+                          <select
+                            value={formSampleLevel}
+                            onChange={e => setFormSampleLevel(e.target.value)}
+                            className="text-[10px] font-mono font-bold bg-white px-2 py-1 rounded-lg border border-slate-300 text-slate-700 outline-none cursor-pointer"
+                            title="Sampling Level: Auto-detects TOP / MID / BOT from gas readings unless manually overridden"
+                          >
+                            <option value="AUTO">Auto-Detect ({autoLevel})</option>
+                            <option value="TOP">▲ TOP (Light Gases)</option>
+                            <option value="MID">◆ MID (Breathing)</option>
+                            <option value="BOT">▼ BOT (Heavy Gases)</option>
+                          </select>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <select
-                        value={formSampleLevel}
-                        onChange={e => setFormSampleLevel(e.target.value)}
-                        className="text-[10px] font-mono font-bold bg-white px-2 py-1 rounded-lg border border-slate-300 text-slate-700 outline-none cursor-pointer"
-                        title="Sampling Level: Auto-calibrated from gas concentration and vapor density"
-                      >
-                        <option value="AUTO">Auto ({liveFormAssessment.calibratedLevel?.level || 'MID'})</option>
-                        <option value="TOP">▲ TOP (Light Gases)</option>
-                        <option value="MID">◆ MID (Breathing)</option>
-                        <option value="BOT">▼ BOT (Heavy Gases)</option>
-                      </select>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {/* O2 */}
@@ -2384,12 +2689,15 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Calibration Date</label>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Calibration Date <span className="text-rose-500">*</span>
+                    </label>
                     <input
                       type="date"
+                      required
                       value={formCalibDate}
                       onChange={e => setFormCalibDate(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 font-mono text-xs"
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 font-mono text-xs bg-white"
                     />
                   </div>
                 </div>
@@ -2461,122 +2769,307 @@ export const GasTesterWorkspace: React.FC<GasTesterWorkspaceProps> = ({ user, on
       {/* Inspect Certificate Modal */}
       {selectedRecord &&
         createPortal(
-          <div
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setSelectedRecord(null);
-            }}
-          >
-            <div
-              className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-5 space-y-3.5 animate-in fade-in duration-200 my-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b pb-2.5">
-                <div>
-                  <h3 className="font-bold text-sm text-slate-900">
-                    Gas Clearance Certificate #{selectedRecord.TestSeq}
-                  </h3>
-                  <p className="text-xs font-mono text-[#006398]">Permit: {selectedRecord.PermitNo || 'FACILITY'}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedRecord(null)}
-                  className="text-slate-400 hover:text-slate-600"
-                >
-                  <span className="material-symbols-outlined text-[18px]">close</span>
-                </button>
-              </div>
+          (() => {
+            const asmt = gasTesterApi.evaluateAtmosphere(selectedRecord);
+            const isSafe = asmt.overallStatus === 'SAFE';
+            const isDanger = asmt.overallStatus === 'DANGER';
+            const objectId = formatGasTestObjectId(selectedRecord.PermitNo, selectedRecord.TestSeq);
+            const sensorCards = [
+              {
+                key: 'o2',
+                title: 'Oxygen (O₂)',
+                value: `${selectedRecord.O2Pct}%`,
+                range: 'Target 19.5–23.5%',
+                evalItem: asmt.o2
+              },
+              {
+                key: 'lel',
+                title: 'Combustible (% LEL)',
+                value: `${selectedRecord.LelPct}%`,
+                range: 'Target 0.0% LEL',
+                evalItem: asmt.lel
+              },
+              {
+                key: 'co2',
+                title: 'Carbon Dioxide (CO₂)',
+                value: `${selectedRecord.CoVal} ppm`,
+                range: 'Limit ≤ 5,000 ppm',
+                evalItem: asmt.co
+              },
+              {
+                key: 'h2s',
+                title: 'Hydrogen Sulfide (H₂S)',
+                value: `${selectedRecord.H2sVal} ppm`,
+                range: 'Limit < 5.0 ppm',
+                evalItem: asmt.h2s
+              }
+            ];
 
-              {/* Assessment banner */}
-              {(() => {
-                const asmt = gasTesterApi.evaluateAtmosphere(selectedRecord);
-                return (
-                  <div className={`p-3 rounded-xl border space-y-0.5 ${asmt.bannerClass}`}>
-                    <div className="font-bold text-xs uppercase flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[16px]">
-                        {asmt.overallStatus === 'SAFE' ? 'verified' : 'warning'}
-                      </span>
-                      <span>{asmt.summaryTitle}</span>
+            return (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Gas Clearance Certificate Seq ${selectedRecord.TestSeq}`}
+                className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setSelectedRecord(null);
+                }}
+              >
+                <div
+                  className="bg-white rounded-2xl border border-slate-200/90 shadow-2xl max-w-3xl w-full my-auto flex flex-col max-h-[92vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Sticky Modal Header */}
+                  <div
+                    className={`px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
+                      isSafe
+                        ? 'bg-gradient-to-r from-emerald-50/90 via-white to-sky-50/40 border-emerald-200/80'
+                        : isDanger
+                        ? 'bg-gradient-to-r from-rose-50/90 via-white to-amber-50/40 border-rose-200/80'
+                        : 'bg-gradient-to-r from-amber-50/90 via-white to-slate-50 border-amber-200/80'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`flex h-9 w-9 items-center justify-center rounded-xl shrink-0 border ${
+                          isSafe
+                            ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                            : isDanger
+                            ? 'bg-rose-100 text-rose-700 border-rose-200'
+                            : 'bg-amber-100 text-amber-700 border-amber-200'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[20px]">
+                          {isSafe ? 'verified_user' : isDanger ? 'gpp_bad' : 'warning'}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-bold text-sm sm:text-base text-slate-900">
+                            Gas Clearance Certificate #{selectedRecord.TestSeq}
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-bold border ${
+                              isSafe
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : isDanger
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : 'bg-amber-100 text-amber-800 border-amber-300'
+                            }`}
+                          >
+                            {isSafe ? 'CLEARED FOR WORK' : isDanger ? 'HAZARDOUS' : 'CAUTION'}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-[#006398] border border-sky-200 font-bold">
+                            <span>{selectedRecord.PermitNo || 'FACILITY'}</span>
+                            {selectedRecord.PermitNo && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPermit(selectedRecord.PermitNo)}
+                                className="text-slate-400 hover:text-[#006398]"
+                                title="Copy Permit Number"
+                              >
+                                <span className="material-symbols-outlined text-[12px]">
+                                  {copiedPermit === selectedRecord.PermitNo ? 'check' : 'content_copy'}
+                                </span>
+                              </button>
+                            )}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-semibold">
+                            {selectedRecord.TestType || 'INITIAL'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+                            Level: {selectedRecord.SampleLevel || 'MID'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <p className="text-xs leading-relaxed">{asmt.summaryMessage}</p>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecord(null)}
+                      className="text-slate-400 hover:text-slate-700 hover:bg-white/80 rounded-lg p-1.5 transition shrink-0"
+                      title="Close"
+                      aria-label="Close certificate modal"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">close</span>
+                    </button>
                   </div>
-                );
-              })()}
 
-              {/* Readings Matrix */}
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="bg-slate-50 p-2 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block text-[10px]">Oxygen (O₂)</span>
-                  <span className="font-mono font-bold text-slate-900 text-sm">{selectedRecord.O2Pct}%</span>
-                </div>
-                <div className="bg-slate-50 p-2 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block text-[10px]">Combustible (% LEL)</span>
-                  <span className="font-mono font-bold text-slate-900 text-sm">{selectedRecord.LelPct}%</span>
-                </div>
-                <div className="bg-slate-50 p-2 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block text-[10px]">Carbon Dioxide (CO₂)</span>
-                  <span className="font-mono font-bold text-slate-900 text-sm">{selectedRecord.CoVal} ppm</span>
-                </div>
-                <div className="bg-slate-50 p-2 rounded-xl border border-slate-200">
-                  <span className="text-slate-500 block text-[10px]">Hydrogen Sulfide (H₂S)</span>
-                  <span className="font-mono font-bold text-slate-900 text-sm">{selectedRecord.H2sVal} ppm</span>
+                  {/* Scrollable Body */}
+                  <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+                    {/* Atmosphere Verdict Banner */}
+                    <div className={`p-3.5 rounded-xl border flex items-start gap-2.5 ${asmt.bannerClass}`}>
+                      <span className="material-symbols-outlined text-[18px] mt-0.5 shrink-0">
+                        {isSafe ? 'verified' : 'warning'}
+                      </span>
+                      <div>
+                        <div className="font-bold text-xs uppercase tracking-wide">{asmt.summaryTitle}</div>
+                        <p className="text-xs leading-relaxed mt-0.5 opacity-90">{asmt.summaryMessage}</p>
+                      </div>
+                    </div>
+
+                    {/* Readings Matrix */}
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[15px] text-[#006398]">sensors</span>
+                          <span>Recorded Gas Readings</span>
+                        </span>
+                        {asmt.calibratedLevel && (
+                          <span className="text-[10px] font-mono text-slate-500">
+                            {asmt.calibratedLevel.densityNote}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {sensorCards.map((card) => (
+                          <div
+                            key={card.key}
+                            className="p-3 rounded-xl border border-slate-200/90 bg-slate-50/70 flex flex-col justify-between space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10px] font-semibold text-slate-500">{card.title}</span>
+                              <span className={`h-2 w-2 rounded-full shrink-0 ${card.evalItem.dotClass}`} />
+                            </div>
+                            <div className="font-mono font-bold text-base text-slate-900 tabular-nums">
+                              {card.value}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70">
+                              <span className="text-[10px] text-slate-400 font-mono">{card.range}</span>
+                              <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${card.evalItem.badgeClass}`}>
+                                {card.evalItem.status}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {asmt.other && (
+                        <div className="mt-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-700">
+                            Additional Gas: <span className="font-mono">{selectedRecord.OtherGas}</span>
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-md text-xs font-mono font-bold border ${asmt.other.badgeClass}`}>
+                            {asmt.other.label}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Structured Telemetry & Metadata Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[13px] text-[#006398]">location_on</span>
+                          <span>Sample Zone</span>
+                        </span>
+                        <p className="font-semibold text-slate-800 truncate" title={selectedRecord.TestLocation || 'General Area'}>
+                          {selectedRecord.TestLocation || 'General Area'}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500">
+                          Stratification: {selectedRecord.SampleLevel || 'MID'}
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[13px] text-[#006398]">detector_smoke</span>
+                          <span>Detector &amp; Bump</span>
+                        </span>
+                        <p className="font-mono font-bold text-slate-800 truncate">
+                          {selectedRecord.MeterId || '—'}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          <span>{selectedRecord.MeterType || 'MULTI_GAS'}</span>
+                          <span className={selectedRecord.BumpTestOk === 'N' ? 'text-rose-600 font-bold' : 'text-emerald-700 font-bold'}>
+                            {selectedRecord.BumpTestOk === 'N' ? '• Bump Fail' : '• Bump OK'}
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[13px] text-[#006398]">badge</span>
+                          <span>Authorized Tester</span>
+                        </span>
+                        <p className="font-mono font-bold text-slate-800 truncate">
+                          {selectedRecord.TestedBy || '—'}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500">
+                          Cert: {selectedRecord.Cert || 'AGT Verified'}
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[13px] text-[#006398]">schedule</span>
+                          <span>Timestamp (IST)</span>
+                        </span>
+                        <p className="font-mono font-bold text-slate-800">
+                          {selectedRecord.TestDate || '—'}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500">
+                          {selectedRecord.TestTime || '—'}
+                          {selectedRecord.CalibDate ? ` · Cal ${selectedRecord.CalibDate}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    {selectedRecord.Remarks && (
+                      <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/80 flex items-start gap-2">
+                        <span className="material-symbols-outlined text-[16px] text-slate-500 mt-0.5 shrink-0">notes</span>
+                        <div>
+                          <span className="font-bold text-slate-700 block text-[10px] uppercase tracking-wider">Tester Remarks</span>
+                          <p className="text-slate-700 text-xs mt-0.5 leading-relaxed">{selectedRecord.Remarks}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Linked DMS Documents for this Gas Test */}
+                    <div>
+                      <AttachmentManager
+                        objectType="GASTEST"
+                        objectId={objectId}
+                        title={`Gas Test DMS Attachments (${objectId})`}
+                        description="View, upload, and download calibration records, bump test logs, and detector screen photos linked in SAP DMS."
+                      />
+                    </div>
+                  </div>
+
+                  {/* Sticky Modal Footer */}
+                  <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <span className="text-[11px] font-mono text-slate-500">
+                      SAP DMS Key: <strong className="text-slate-700">{objectId}</strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {selectedRecord.PermitNo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rec = selectedRecord;
+                            setSelectedRecord(null);
+                            handleRetestClick(rec);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-sky-50 text-[#006398] border border-sky-200 font-bold text-xs transition shadow-2xs cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">replay</span>
+                          <span>Record Retest</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRecord(null)}
+                        className="px-4 py-1.5 rounded-xl bg-[#006398] hover:bg-[#004e78] text-white font-semibold text-xs shadow-xs transition cursor-pointer"
+                      >
+                        Close Certificate
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-
-              {/* Additional details */}
-              <dl className="grid grid-cols-2 gap-2 text-xs border-t pt-2.5 font-mono">
-                <div>
-                  <dt className="text-slate-400 text-[10px]">Sample Location / Level</dt>
-                  <dd className="font-medium text-slate-800">
-                    {selectedRecord.TestLocation || 'General Area'} ({selectedRecord.SampleLevel || 'MID'})
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400 text-[10px]">Meter ID / Meter Type</dt>
-                  <dd className="text-slate-800 font-bold">{selectedRecord.MeterId || '—'} ({selectedRecord.MeterType || 'MULTI_GAS'})</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400 text-[10px]">Tester / Cert</dt>
-                  <dd className="text-slate-800">
-                    {selectedRecord.TestedBy} ({selectedRecord.Cert || 'AGT'})
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400 text-[10px]">Timestamp</dt>
-                  <dd className="text-slate-800">
-                    {selectedRecord.TestDate} {selectedRecord.TestTime}
-                  </dd>
-                </div>
-              </dl>
-
-              {selectedRecord.Remarks && (
-                <div className="text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                  <span className="font-bold text-slate-700 block text-[10px]">Remarks:</span>
-                  <p className="text-slate-600 text-xs">{selectedRecord.Remarks}</p>
-                </div>
-              )}
-
-              {/* Linked DMS Documents for this Gas Test */}
-              <div className="pt-2">
-                <AttachmentManager
-                  objectType="GASTEST"
-                  objectId={formatGasTestObjectId(selectedRecord.PermitNo, selectedRecord.TestSeq)}
-                  title={`Gas Test DMS Attachments (${formatGasTestObjectId(selectedRecord.PermitNo, selectedRecord.TestSeq)})`}
-                  description="View, upload, and download calibration records, bump test logs, and detector screen photos linked in SAP DMS."
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setSelectedRecord(null)}
-                  className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs"
-                >
-                  Close Certificate
-                </button>
-              </div>
-            </div>
-          </div>,
+            );
+          })(),
           document.body
         )}
     </div>

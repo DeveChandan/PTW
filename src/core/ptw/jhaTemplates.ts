@@ -54,7 +54,7 @@ export const JHA_TEMPLATES: JhaTemplate[] = [
     subtitle: 'JSA Template: Open Flame Hot Work Activity at ground level',
     categoryCode: 'HOT',
     matchingCategories: ['HOT'],
-    matchingNatures: ['Welding / gas cutting', 'Grinding / drilling / cutting', 'Hot tapping'],
+    matchingNatures: ['Welding', 'Gas cutting', 'Grinding / drilling / cutting', 'Hot tapping'],
     generalGuidelines: GENERAL_SAFETY_GUIDELINES,
     rows: [
       {
@@ -141,7 +141,7 @@ export const JHA_TEMPLATES: JhaTemplate[] = [
     subtitle: 'JSA Template: Open Flame Hot Work Activity in Chemical lines at height',
     categoryCode: 'HOT',
     matchingCategories: ['HOT'],
-    matchingNatures: ['Welding / gas cutting', 'Fragile roof'],
+    matchingNatures: ['Welding', 'Gas cutting', 'Fragile roof'],
     generalGuidelines: GENERAL_SAFETY_GUIDELINES,
     rows: [
       {
@@ -267,7 +267,7 @@ export const JHA_TEMPLATES: JhaTemplate[] = [
     subtitle: 'JSA Template: Confined Space Entry Cold Work',
     categoryCode: 'CONF',
     matchingCategories: ['CONF', 'CSE'],
-    matchingNatures: ['Opening line / equipment', 'Civil work', 'Insulation', 'Painting'],
+    matchingNatures: ['Opening line', 'Opening equipment', 'Civil work', 'Insulation', 'Painting'],
     generalGuidelines: GENERAL_SAFETY_GUIDELINES,
     rows: [
       {
@@ -346,7 +346,7 @@ export const JHA_TEMPLATES: JhaTemplate[] = [
     subtitle: 'JSA Template: Line Break of Chemical lines and/or associated equipment',
     categoryCode: 'LINE',
     matchingCategories: ['LINE', 'LBRK', 'COLD'],
-    matchingNatures: ['Opening line / equipment', 'Mechanical lockout', 'Online sealing'],
+    matchingNatures: ['Opening line', 'Opening equipment', 'Mechanical lockout', 'Online sealing'],
     generalGuidelines: GENERAL_SAFETY_GUIDELINES,
     rows: [
       {
@@ -825,7 +825,7 @@ export const JHA_TEMPLATES: JhaTemplate[] = [
     subtitle: 'JSA Template: Non-destructive gamma/X-ray testing with radioactive sources',
     categoryCode: 'RAD',
     matchingCategories: ['RAD'],
-    matchingNatures: ['Radiation sources', 'Opening line / equipment'],
+    matchingNatures: ['Radiation sources', 'Opening line', 'Opening equipment'],
     generalGuidelines: GENERAL_SAFETY_GUIDELINES,
     rows: [
       {
@@ -877,7 +877,7 @@ export const JHA_TEMPLATES: JhaTemplate[] = [
     subtitle: 'JSA Template: Routine piping, structural, valve & civil maintenance',
     categoryCode: 'COLD',
     matchingCategories: ['COLD', 'OTHER'],
-    matchingNatures: ['Civil work', 'Insulation', 'Painting', 'Opening line / equipment'],
+    matchingNatures: ['Civil work', 'Insulation', 'Painting', 'Opening line', 'Opening equipment'],
     generalGuidelines: GENERAL_SAFETY_GUIDELINES,
     rows: [
       {

@@ -18,13 +18,15 @@ export const PERMIT_CATEGORIES = [
 export const isSupportedCategory = (type: string): boolean =>
   PERMIT_CATEGORIES.some(category => category.code === type || category.sapCode === type);
 
-export const NATURE_OF_WORK = ['Welding / gas cutting', 'Hot tapping', 'Opening line / equipment', 'Excavation', 'Civil work', 'Insulation', 'Material handling', 'Painting', 'Electrical systems', 'Fire network', 'Mechanical lockout', 'Fragile roof', 'Road closure', 'Hydro-jetting', 'Instrumentation', 'Radiation sources', 'Grinding / drilling / cutting', 'Online sealing', 'Other'];
+export const NATURE_OF_WORK = ['Welding', 'Gas cutting', 'Hot tapping', 'Opening line', 'Opening equipment', 'Excavation', 'Civil work', 'Insulation', 'Material handling', 'Painting', 'Electrical systems', 'Fire network', 'Mechanical lockout', 'Fragile roof', 'Road closure', 'Hydro-jetting', 'Instrumentation', 'Radiation sources', 'Grinding / drilling / cutting', 'Online sealing', 'Other'];
 export const TOOLS = ['Welding machine', 'Gas cylinders / cutting set', 'Man lift', 'Non-sparking tools', 'Mobile crane / winch', 'Crane / Farana / HEMM', 'Lifting tools and tackles', 'Portable electric tools', 'Scaffold', 'Ladders', 'Grinding / cutting / drilling set', 'Civil hand tools', 'Hydraulic tools', 'Pneumatic tools', 'Lifeline', 'Mechanical hand tools', 'Electrical insulated tools', 'Other'];
 
 export const NATURE_CODE_MAP: Record<string, string> = {
-  'Welding / gas cutting': 'WELD',
+  'Welding': 'WELD',
+  'Gas cutting': 'GAS_CUT',
   'Hot tapping': 'HOT_TAP',
-  'Opening line / equipment': 'OPEN_LINE',
+  'Opening line': 'OPEN_LINE',
+  'Opening equipment': 'OPEN_EQUIP',
   'Excavation': 'EXCV',
   'Civil work': 'CIVIL',
   'Insulation': 'INSUL',
@@ -81,12 +83,15 @@ export const REVERSE_TOOL_CODE_MAP: Record<string, string> = Object.entries(TOOL
 );
 
 export function fromNatwCode(code?: string, desc?: string): string {
-  if (desc && NATURE_OF_WORK.includes(desc.trim())) return desc.trim();
+  const cleanDesc = desc?.trim();
+  if (cleanDesc && NATURE_OF_WORK.includes(cleanDesc)) return cleanDesc;
+  if (cleanDesc?.toLowerCase() === 'welding / gas cutting') return 'Welding';
+  if (cleanDesc?.toLowerCase() === 'opening line / equipment') return 'Opening line';
   if (code && REVERSE_NATURE_CODE_MAP[code.trim().toUpperCase()]) {
     return REVERSE_NATURE_CODE_MAP[code.trim().toUpperCase()];
   }
-  if (desc?.toLowerCase().startsWith('other') || code?.toUpperCase() === 'OTHER') return 'Other';
-  return desc?.trim() || '';
+  if (cleanDesc?.toLowerCase().startsWith('other') || code?.toUpperCase() === 'OTHER') return 'Other';
+  return cleanDesc || '';
 }
 
 export function fromEquipCode(code?: string, desc?: string): string {
@@ -300,6 +305,7 @@ export function validateSitePermit(payload: PermitDeepInsertPayload): void {
 
   // Validate required plan fields with fallbacks
   for (const field of fieldsFor(types)) {
+    const safetyRow = rows.find(record => record.ItemCode === field.code);
     let val = value(field.code);
     if (field.code === 'FWNM' && !val) val = payload.FireWatchName || value('FWAT') || '';
     if (field.code === 'FWCT' && !val) val = (payload.FireWatchContact && payload.FireWatchContact !== '0' ? payload.FireWatchContact : '') || '';
@@ -308,6 +314,12 @@ export function validateSitePermit(payload: PermitDeepInsertPayload): void {
     if (field.code === 'RESC' && !val) val = payload.RiggingPlanRescuePlan || '';
     if (field.code === 'RIGP' && !val) val = payload.RiggingPlanRescuePlan || '';
     if ('required' in field && field.required && !val) throw new Error(`Complete ${field.label}.`);
+    if ('reference' in field) {
+      const refVal = (safetyRow?.ReferenceNo || '').trim();
+      if (refVal.length > 30) {
+        throw new Error(`${field.label} (${field.code}) ReferenceNo must be at most 30 characters (${refVal.length}/30).`);
+      }
+    }
   }
 
   // Specific role and plan mandatory validations
@@ -385,3 +397,296 @@ export const LIFECYCLE = [
   { title: 'Revalidate or suspend', detail: 'Shift or responsible-person changes require revalidation. Record stop reason and verify before restart.' },
   { title: 'Close and restore', detail: 'Acceptor → Area Operator → Issuer → power restoration where applicable; record joint inspection and key return.' },
 ];
+
+export type GflShiftKey = 'G' | 'A' | 'B' | 'C' | 'MORNING' | 'EVENING_EXT';
+
+export interface GflShiftDefinition {
+  key: GflShiftKey;
+  sapCode: string;
+  label: string;
+  shortLabel: string;
+  windowLabel: string;
+  validFromT: string;
+  /** Capped at max 8h from start or shift end whichever is earlier per GFL SOP 3.8.1 */
+  initialValidToT: string;
+  /** Full shift boundary time (HH:mm:ss) */
+  shiftEndT: string;
+  /** True when shift boundary crosses midnight onto next day */
+  crossesMidnight: boolean;
+  /** True when initial 8h expiry falls before shiftEndT (e.g. G 8.5h, Morning/Evening 12h) */
+  requiresRenewalForFullShift: boolean;
+}
+
+/**
+ * GFL Site Shift Timings aligned with SOP 3.8 / 3.8.1 and SAP Config_Code values.
+ */
+export const GFL_SITE_SHIFTS: readonly GflShiftDefinition[] = [
+  {
+    key: 'G',
+    sapCode: 'G',
+    label: 'G Shift (General)',
+    shortLabel: 'G Shift',
+    windowLabel: '09:00 → 17:30',
+    validFromT: '09:00:00',
+    initialValidToT: '17:00:00',
+    shiftEndT: '17:30:00',
+    crossesMidnight: false,
+    requiresRenewalForFullShift: true,
+  },
+  {
+    key: 'A',
+    sapCode: 'A',
+    label: 'A Shift',
+    shortLabel: 'A Shift',
+    windowLabel: '07:00 → 15:00',
+    validFromT: '07:00:00',
+    initialValidToT: '15:00:00',
+    shiftEndT: '15:00:00',
+    crossesMidnight: false,
+    requiresRenewalForFullShift: false,
+  },
+  {
+    key: 'B',
+    sapCode: 'B',
+    label: 'B Shift',
+    shortLabel: 'B Shift',
+    windowLabel: '15:00 → 23:00',
+    validFromT: '15:00:00',
+    initialValidToT: '23:00:00',
+    shiftEndT: '23:00:00',
+    crossesMidnight: false,
+    requiresRenewalForFullShift: false,
+  },
+  {
+    key: 'C',
+    sapCode: 'C',
+    label: 'C Shift (Night)',
+    shortLabel: 'C Shift',
+    windowLabel: '23:00 → 07:00 (+1d)',
+    validFromT: '23:00:00',
+    initialValidToT: '07:00:00',
+    shiftEndT: '07:00:00',
+    crossesMidnight: true,
+    requiresRenewalForFullShift: false,
+  },
+  {
+    key: 'MORNING',
+    sapCode: 'MORNING',
+    label: 'Morning Shift (12h)',
+    shortLabel: 'Morning 12h',
+    windowLabel: '08:00 → 20:00',
+    validFromT: '08:00:00',
+    initialValidToT: '16:00:00',
+    shiftEndT: '20:00:00',
+    crossesMidnight: false,
+    requiresRenewalForFullShift: true,
+  },
+  {
+    key: 'EVENING_EXT',
+    sapCode: 'EVENING',
+    label: 'Evening Shift (12h)',
+    shortLabel: 'Evening 12h',
+    windowLabel: '20:00 → 08:00 (+1d)',
+    validFromT: '20:00:00',
+    initialValidToT: '04:00:00',
+    shiftEndT: '08:00:00',
+    crossesMidnight: true,
+    requiresRenewalForFullShift: true,
+  },
+];
+
+/**
+ * Normalizes SAP or UI shift labels into schema-compliant Shift codes (<= 10 chars).
+ */
+export function normalizeSapShiftCode(rawCode?: string | null): string {
+  const clean = (rawCode || '').trim().toUpperCase();
+  if (!clean) return 'G';
+  if (clean === 'GENERAL' || clean === 'SHIFT GENERAL' || clean === 'DAY') return 'G';
+  if (clean === 'EXTENDED DAY' || clean === 'MORNING SHIFT' || clean === 'DAY_12H') return 'MORNING';
+  if (clean === 'EXTENDED NIGHT' || clean === 'EVENING SHIFT' || clean === 'NIGHT_12H') return 'EVENING';
+  if (clean === 'NIGHT') return 'C';
+  return clean.slice(0, 10);
+}
+
+/**
+ * Finds the matching GFL shift timing definition for a Shift dropdown value or preset key.
+ */
+export function findGflShiftByCode(rawCode?: string | null): GflShiftDefinition | undefined {
+  const clean = (rawCode || '').trim().toUpperCase();
+  if (!clean) return undefined;
+  const normalized = normalizeSapShiftCode(clean);
+  return GFL_SITE_SHIFTS.find(
+    (s) =>
+      s.key.toUpperCase() === clean ||
+      s.sapCode.toUpperCase() === clean ||
+      s.sapCode.toUpperCase() === normalized ||
+      s.key.toUpperCase() === normalized
+  );
+}
+
+function isMinutesWithinShift(mins: number, shiftCode: string): boolean {
+  switch (shiftCode) {
+    case 'G':
+      return mins >= 540 && mins < 1050; // 09:00 - 17:30
+    case 'A':
+      return mins >= 420 && mins < 900; // 07:00 - 15:00
+    case 'B':
+      return mins >= 900 && mins < 1380; // 15:00 - 23:00
+    case 'C':
+      return mins >= 1380 || mins < 420; // 23:00 - 07:00
+    case 'MORNING':
+      return mins >= 480 && mins < 1200; // 08:00 - 20:00
+    case 'EVENING':
+      return mins >= 1200 || mins < 480; // 20:00 - 08:00
+    default:
+      return false;
+  }
+}
+
+/**
+ * Resolves the synchronized SAP Shift code when ValidFromT changes manually or via "Now".
+ */
+export function resolveShiftCodeForValidFromTime(
+  validFromT?: string | null,
+  currentShift?: string | null
+): string {
+  const match = (validFromT || '').trim().match(/^([01]\d|2[0-3]):([0-5]\d)/);
+  const normalizedCurrent = normalizeSapShiftCode(currentShift);
+  if (!match) return normalizedCurrent;
+
+  const mins = Number(match[1]) * 60 + Number(match[2]);
+  if (mins === 540) return 'G';
+  if (mins === 480) return 'MORNING';
+  if (mins === 420) return 'A';
+  if (mins === 900) return 'B';
+  if (mins === 1200) return 'EVENING';
+  if (mins === 1380) return 'C';
+
+  if (currentShift?.trim() && isMinutesWithinShift(mins, normalizedCurrent)) {
+    return normalizedCurrent;
+  }
+
+  if (mins >= 540 && mins < 900) return 'G';
+  if (mins >= 420 && mins < 540) return 'A';
+  if (mins >= 900 && mins < 1380) return 'B';
+  return 'C';
+}
+
+const SEVEN_DAY_EXTENSION_CATEGORIES = new Set(['COLD', 'HGHT', 'W@H', 'HEIGHT']);
+
+export interface PermitExtensionPolicy {
+  policyClass: 'COLD_OR_HEIGHT' | 'HIGH_RISK';
+  maxTotalHours: number;
+  maxStepHours: number | null;
+  requiresDailyJsaConfirmation: boolean;
+  ruleSummary: string;
+  shiftChangeRules: string[];
+}
+
+/**
+ * Evaluates GFL SOP Section 3.8 & 3.8.1 permit extension limits by permit category.
+ * Cold Work & Height Work (alone or combined with each other): max 7 days with daily JSA review.
+ * Hot, Confined Space, Excavation, Rigging, Line Break, Radiography, Hydraulic/Pneumatic & others:
+ * max 24 hours total, extended at each shift start (<= 8.5h per shift step).
+ */
+export function getPermitExtensionPolicy(
+  primaryType?: string,
+  additionalTypes: string[] = [],
+  currentShift?: string
+): PermitExtensionPolicy {
+  const allTypes = [primaryType, ...additionalTypes]
+    .map((t) => (toSapPermitType(t || '') || t || '').trim().toUpperCase())
+    .filter(Boolean);
+
+  const isColdOrHeightOnly =
+    allTypes.length > 0 && allTypes.every((t) => SEVEN_DAY_EXTENSION_CATEGORIES.has(t));
+
+  const normalizedShift = (currentShift || '').trim().toUpperCase();
+  const shiftChangeRules: string[] = [
+    'Revalidate at every shift change or when Issuer, Operator, or Acceptor changes (sign on permit).',
+  ];
+  if (normalizedShift === 'A') {
+    shiftChangeRules.unshift('A-shift permits must be extended before 15:45 hrs with B-shift team sign-off.');
+  } else if (normalizedShift === 'G' || normalizedShift === 'GENERAL') {
+    shiftChangeRules.unshift('G-shift permits extended after 17:40 hrs must be revalidated & signed by B-shift within 1 hour.');
+  }
+
+  if (isColdOrHeightOnly) {
+    return {
+      policyClass: 'COLD_OR_HEIGHT',
+      maxTotalHours: 7 * 24,
+      maxStepHours: null,
+      requiresDailyJsaConfirmation: true,
+      ruleSummary: 'Cold Work & Height Work (SOP 3.8.1): extendable up to 7 days if conditions remain unchanged with daily JSA review & sign-off.',
+      shiftChangeRules,
+    };
+  }
+
+  return {
+    policyClass: 'HIGH_RISK',
+    maxTotalHours: 24,
+    maxStepHours: 8.5,
+    requiresDailyJsaConfirmation: false,
+    ruleSummary: 'High-Risk Permit (SOP 3.8.1): extendable up to 24 hours maximum, renewed shift-by-shift (<= 8h per shift extension).',
+    shiftChangeRules,
+  };
+}
+
+export interface ValidatePermitExtensionInput {
+  primaryType?: string;
+  additionalTypes?: string[];
+  currentShift?: string;
+  validFromD?: string | null;
+  validFromT?: string | null;
+  currentValidToD?: string | null;
+  currentValidToT?: string | null;
+  newValidToD: string;
+  newValidToT: string;
+  dailyJsaReviewed?: boolean;
+}
+
+/**
+ * Validates a proposed shift extension against GFL SOP 3.8 & 3.8.1 cumulative and shift-step bounds.
+ */
+export function validatePermitExtension(input: ValidatePermitExtensionInput): string | null {
+  const newEndMs = siteTime(input.newValidToD, input.newValidToT);
+  if (!Number.isFinite(newEndMs)) {
+    return 'Enter a valid extended expiry date and time (IST).';
+  }
+
+  const currentEndMs =
+    input.currentValidToD && input.currentValidToT
+      ? siteTime(input.currentValidToD, input.currentValidToT)
+      : Number.NaN;
+  if (Number.isFinite(currentEndMs) && newEndMs <= currentEndMs) {
+    return 'Extended expiry date/time must be later than the current permit expiry window.';
+  }
+
+  const startMs =
+    input.validFromD && input.validFromT
+      ? siteTime(input.validFromD, input.validFromT)
+      : Number.NaN;
+  const policy = getPermitExtensionPolicy(input.primaryType, input.additionalTypes, input.currentShift);
+
+  if (policy.requiresDailyJsaConfirmation && input.dailyJsaReviewed === false) {
+    return 'SOP 3.8.1 requires confirming work conditions are unchanged and JSA has been reviewed & signed.';
+  }
+
+  if (policy.maxStepHours !== null && Number.isFinite(currentEndMs)) {
+    const stepHours = (newEndMs - currentEndMs) / 3600000;
+    if (stepHours > policy.maxStepHours) {
+      return `SOP 3.8.1: High-risk permit must be extended shift-by-shift (max 8h per renewal step; requested ${stepHours.toFixed(1)}h).`;
+    }
+  }
+
+  if (Number.isFinite(startMs)) {
+    const totalHours = (newEndMs - startMs) / 3600000;
+    if (totalHours > policy.maxTotalHours) {
+      return policy.policyClass === 'COLD_OR_HEIGHT'
+        ? 'SOP 3.8.1: Cold Work & Height Work permits cannot be extended beyond 7 days (168 hours) from start.'
+        : 'SOP 3.8.1: High-risk permits cannot be extended beyond 24 hours from permit start/issue time.';
+    }
+  }
+
+  return null;
+}

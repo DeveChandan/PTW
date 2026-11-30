@@ -177,6 +177,18 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
     }
   }, [isOpen, permit, currentStep]);
 
+  // Close modal on Escape key when not submitting
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, submitting, onClose]);
+
   if (!isOpen || !permit) return null;
 
   const allChecklistConfirmed = config.checklistItems.length === 0 ||

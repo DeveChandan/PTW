@@ -83,6 +83,14 @@ export function getTimeBand(timeOrDate?: string | Date | null): TimeBandDefiniti
   return TIME_BANDS.NIGHT;
 }
 
+/**
+ * Returns the concise live shift pill label aligned with official site shift timings:
+ * Day Shift (09:00–17:30), Evening Shift (17:30–23:00), Night Shift (23:00–09:00).
+ */
+export function getCurrentShiftLabel(date: Date = new Date()): string {
+  return getTimeBand(date).label.replace(' - ', '–');
+}
+
 export interface MatrixRow {
   workType: string;
   typeCodes: string[];

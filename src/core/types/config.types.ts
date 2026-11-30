@@ -25,6 +25,7 @@ export interface SapConfigRecord {
   Config_Desc: string;
   Parent_Code: string;
   Active: string; // 'X' or ''
+  SortOrder?: number | string;
 }
 
 export interface SapConfigResponse {

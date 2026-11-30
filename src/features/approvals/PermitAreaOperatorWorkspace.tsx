@@ -6,6 +6,7 @@ import { resolveLinkedIsolations } from '../../core/ptw/prerequisites';
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitApproverApi } from '../../core/api/modules/permitApprover.api';
 import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk } from '../permits/RiskMatrix5x5Section';
 import { getTimeBand } from '../../core/ptw/approvalMatrix';
@@ -83,7 +84,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   onBack,
   initialPermitNo
 }) => {
-  const [plant, setPlant] = useState<string>(user?.plant || '1002');
+  const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('PENDING_CLEARANCE');
   const [dossierTab, setDossierTab] = useState<DossierTab>('clearance');
@@ -164,11 +165,12 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     targetPlant: string,
     signal?: AbortSignal,
     fFrom = dateFrom,
-    fTo = dateTo
+    fTo = dateTo,
+    forceRefresh = false
   ) => {
     if (!targetPlant?.trim()) return;
     try {
-      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, false, fFrom, fTo);
+      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, forceRefresh, fFrom, fTo);
       if (!signal?.aborted) {
         setPlantSummary(summary);
       }
@@ -278,7 +280,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
 
       // Auto-select initial or first permit if none selected
       if (!selectedPermitNo && data.length > 0) {
-        const preferred = data.find((p) => p.Status === 'ACCP' || p.Status === 'ISSU') || data.find((p) => p.Status === 'APPR') || data[0];
+        const preferred = data.find((p) => p.Status === 'ACCP') || data[0];
         if (preferred) {
           setSelectedPermitNo(preferred.Permit_No);
           void loadPermitDetail(preferred.Permit_No, data);
@@ -301,7 +303,11 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   };
 
   // Load Specific Permit Deep Detail without blocking UI
-  const loadPermitDetail = async (permitNo: string, currentList: PermitInfoRecord[] = permits) => {
+  const loadPermitDetail = async (
+    permitNo: string,
+    currentList: PermitInfoRecord[] = permits,
+    forceRefresh = false
+  ) => {
     if (!permitNo?.trim()) return;
 
     // 1. Immediately provide basic dossier so user never sees a blank screen or stuck spinner
@@ -314,7 +320,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     setDetailSyncWarning(null);
 
     try {
-      const detail = await sitePermitApi.read(permitNo);
+      const detail = await sitePermitApi.read(permitNo, undefined, forceRefresh);
       setSelectedPermit(detail);
       setSapConnected(true);
     } catch (err: unknown) {
@@ -408,10 +414,10 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
         prev.map((p) => (p.Permit_No === selectedPermit.Permit_No ? { ...p, Status: 'ACTV' } : p))
       );
 
-      // Reload detail and list from SAP backend
-      await loadPermitDetail(selectedPermit.Permit_No);
+      // Force-refresh detail, list and summary bypassing all TTL caches
+      await loadPermitDetail(selectedPermit.Permit_No, permits, true);
       void loadPermits(offset, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-      void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+      void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to submit Area Operator clearance to SAP', {
         title: 'Area Operator Clearance Failed'
@@ -465,10 +471,10 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
         prev.map((p) => (p.Permit_No === selectedPermit.Permit_No ? { ...p, Status: 'REJT' } : p))
       );
 
-      // Reload detail and list from SAP backend
-      await loadPermitDetail(selectedPermit.Permit_No);
+      // Force-refresh detail, list and summary bypassing all TTL caches
+      await loadPermitDetail(selectedPermit.Permit_No, permits, true);
       void loadPermits(offset, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-      void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+      void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to reject permit in SAP', {
         title: 'Area Operator Rejection Failed'
@@ -490,7 +496,8 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   // Counts for KPI Strip (Plant-wide summary from SAP with fallback)
   const pendingCount = useMemo(() => {
     if (plantSummary?.pendingClearance !== undefined) return plantSummary.pendingClearance;
-    return permits.filter((p) => p.Status === 'ACCP' || p.Status === 'ISSU' || p.Status === 'ISSD' || p.Status === 'APPR').length;
+    if (plantSummary?.accepted !== undefined) return plantSummary.accepted;
+    return permits.filter((p) => p.Status === 'ACCP').length;
   }, [plantSummary, permits]);
 
   const completedCount = useMemo(() => {
@@ -540,18 +547,17 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     if (!selectedPermit) return false;
     return (
       selectedPermit.Status === 'ACTV' ||
-      selectedPermit.Status === 'CLSD'
+      selectedPermit.Status === 'ISSU' ||
+      selectedPermit.Status === 'ACCL' ||
+      selectedPermit.Status === 'AROP' ||
+      selectedPermit.Status === 'CLSD' ||
+      selectedPermit.Status === 'CLOS'
     );
   }, [selectedPermit]);
 
   const isReadyForClearance = useMemo(() => {
     if (!selectedPermit) return false;
-    return (
-      selectedPermit.Status === 'ACCP' ||
-      selectedPermit.Status === 'ISSU' ||
-      selectedPermit.Status === 'ISSD' ||
-      selectedPermit.Status === 'APPR'
-    );
+    return selectedPermit.Status === 'ACCP';
   }, [selectedPermit]);
 
   const categoryInfo = useMemo(() => {
@@ -712,8 +718,8 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* 1. Header Command Strip - Full Fluid Width */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 py-3.5 shadow-2xs">
-        <div className="w-full max-w-[1780px] 2xl:max-w-[1920px] mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <header className="sticky top-16 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 2xl:px-10 py-3.5 shadow-2xs">
+        <div className="w-full flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -791,10 +797,11 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                 onChange={(e) => setPlant(e.target.value)}
                 className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer"
               >
-                <option value="ALL">All Plants</option>
-                <option value="1002">1002 - Dahej Site</option>
-                <option value="1001">1001 - Head Office</option>
-                <option value="1003">1003 - Ranjitnagar</option>
+                {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -803,7 +810,8 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
               disabled={loadingList}
               onClick={() => {
                 void loadPermits(offset, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-                void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+                void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
+                if (selectedPermitNo) void loadPermitDetail(selectedPermitNo, permits, true);
               }}
               className="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 transition active:scale-95 disabled:opacity-50 flex items-center justify-center cursor-pointer"
               title="Refresh SAP Queue"
@@ -817,11 +825,12 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
       </header>
 
       {/* 2. Operational KPI Strip - Wide Fluid Grid */}
-      <section className="bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-3.5">
-        <div className="w-full max-w-[1780px] 2xl:max-w-[1920px] mx-auto grid grid-cols-2 md:grid-cols-4 gap-3.5">
-          <div
+      <section className="bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 2xl:px-10 py-3.5">
+        <div className="w-full grid grid-cols-2 md:grid-cols-4 gap-3.5">
+          <button
+            type="button"
             onClick={() => handleFilterChange('PENDING_CLEARANCE')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'PENDING_CLEARANCE'
                 ? 'bg-amber-50/90 border-amber-300 ring-2 ring-amber-400/25 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -834,16 +843,17 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
               <span className="material-symbols-outlined text-[20px] text-amber-600">pending_actions</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{pendingCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{pendingCount}</span>
               <span className="text-[10px] font-mono text-amber-700 font-bold bg-amber-100/80 px-1.5 py-0.5 rounded">
                 Status: ACCP
               </span>
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => handleFilterChange('COMPLETED')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'COMPLETED'
                 ? 'bg-emerald-50/90 border-emerald-300 ring-2 ring-emerald-400/25 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -856,16 +866,17 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
               <span className="material-symbols-outlined text-[20px] text-emerald-600">task_alt</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{completedCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{completedCount}</span>
               <span className="text-[10px] font-mono text-emerald-700 font-bold bg-emerald-100/80 px-1.5 py-0.5 rounded">
                 Status: ACTV
               </span>
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => handleFilterChange('REJECTED')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'REJECTED'
                 ? 'bg-rose-50/90 border-rose-300 ring-2 ring-rose-400/25 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -878,16 +889,17 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
               <span className="material-symbols-outlined text-[20px] text-rose-600">cancel</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{rejectedCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{rejectedCount}</span>
               <span className="text-[10px] font-mono text-rose-700 font-bold bg-rose-100/80 px-1.5 py-0.5 rounded">
                 REJT / CANC
               </span>
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => handleFilterChange('ALL')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'ALL'
                 ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -900,15 +912,15 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
               <span className="material-symbols-outlined text-[20px] text-indigo-600">folder_open</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{totalPlantCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{totalPlantCount}</span>
               <span className="text-[10px] text-slate-500 font-medium">Live Register</span>
             </div>
-          </div>
+          </button>
         </div>
       </section>
 
       {/* 3. Main Workspace - Responsive Balanced Fluid 12-Column Grid */}
-      <main className="w-full max-w-[1780px] 2xl:max-w-[1920px] mx-auto px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
+      <main className="w-full px-4 sm:px-6 lg:px-8 2xl:px-10 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
         {/* Left Column: Permit Filter & Queue List */}
         <section
           className={`lg:col-span-4 xl:col-span-3 2xl:col-span-3 space-y-3.5 ${
@@ -1253,7 +1265,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                   </div>
                   <button
                     type="button"
-                    onClick={() => void loadPermitDetail(selectedPermit.Permit_No)}
+                    onClick={() => void loadPermitDetail(selectedPermit.Permit_No, permits, true)}
                     className="px-3 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold font-mono text-[11px] transition shrink-0"
                   >
                     Retry Live Load
@@ -1897,7 +1909,10 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                               <CertificateActions
                                 certificate={iso}
                                 user={user}
-                                onUpdated={() => void loadPermitDetail(selectedPermit.Permit_No)}
+                                onUpdated={() => {
+                                  void loadPermitDetail(selectedPermit.Permit_No, permits, true);
+                                  void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
+                                }}
                               />
                             </div>
                           ))}

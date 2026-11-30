@@ -41,6 +41,17 @@ export interface DetailedPermitTat {
   department: string;
   status: string;
 
+  // Data provenance & applicability flags
+  isAuditSynced?: boolean;
+  hasMeasuredIssuance?: boolean;
+  hasMeasuredClosing?: boolean;
+  dataSource?: 'audit_log' | 'sap_headers' | 'unmeasured';
+  gasTestApplicable?: boolean;
+  tier2Applicable?: boolean;
+  isLivePending?: boolean;
+  pendingStageLabel?: string;
+  pendingAgeMin?: number;
+
   // Timestamps (Issuance)
   createdTime?: string; // '17:41:24'
   gasTestTime?: string; // '17:41:55'
@@ -128,6 +139,13 @@ export interface PermitTatBreakdown {
   bottleneckStepName?: 'creation' | 'approval' | 'work' | 'closing' | 'none';
   bottleneckReason?: string;
   overallPerformance: 'optimal' | 'moderate' | 'critical';
+  hasMeasuredCreation?: boolean;
+  hasMeasuredApproval?: boolean;
+  hasMeasuredClosing?: boolean;
+  isMeasured?: boolean;
+  isLivePending?: boolean;
+  pendingStageLabel?: string;
+  pendingAgeMin?: number;
 }
 
 export type ReportRecord = {
@@ -142,6 +160,15 @@ export type ReportRecord = {
   additionalTypes?: string[];
   isAdditional?: boolean;
   actualType?: string;
+
+  // Operational Risk & Lifecycle Metadata
+  validFrom?: string;
+  validTo?: string;
+  validToTime?: string;
+  isHighRisk?: boolean;
+  isOverdue?: boolean;
+  gasRequired?: boolean;
+  lotoRequired?: boolean;
 
   // Turnaround Time (TAT) Operational Metrics
   tat?: PermitTatBreakdown;
@@ -807,26 +834,169 @@ export function extractLocalTimeString(d?: Date | null): string {
 }
 
 /**
- * Granular TAT Step Breakdown calculation matching live SAP S/4HANA audit logs & approval actions
- * Directly evaluates:
- * - TAT 1 = Creation -> Gas Test Logged (e.g., 31 seconds)
- * - TAT 2 = Gas Test -> Approver 1 Signed (e.g., 10 seconds)
- * - TAT 3 = Approver 1 -> Approver 2 Signed (e.g., 6 seconds)
- * - TAT 4 = Approver 2 -> Acceptor Accepted (e.g., 11 seconds)
- * - TAT 5 = Acceptor -> Area Operator Cleared (e.g., 9 seconds)
- * - Total Issuance TAT = TAT 1 + TAT 2 + TAT 3 + TAT 4 + TAT 5 (e.g., 1 minute 7 seconds)
+ * Normalizes SAP status codes and translates them into human-readable labels & badge tones.
+ */
+export function formatPermitStatusLabel(status?: string): {
+  code: string;
+  label: string;
+  group: 'ACTIVE' | 'PENDING' | 'CLOSURE' | 'REJECTED' | 'CLOSED' | 'OTHER';
+  tone: 'emerald' | 'sky' | 'amber' | 'rose' | 'teal' | 'slate';
+} {
+  const code = (status || 'CRTD').trim().toUpperCase();
+  if (code === 'ISSU' || code === 'ACTV' || code === 'ISSD') {
+    return { code, label: 'Active on Floor', group: 'ACTIVE', tone: 'emerald' };
+  }
+  if (code === 'CRTD' || code === 'DRAF' || code === 'INTD') {
+    return { code, label: 'Initiated / Approval', group: 'PENDING', tone: 'sky' };
+  }
+  if (code === 'SUBM' || code === 'HSE_A' || code === 'AREA_A') {
+    return { code, label: 'Pending Review', group: 'PENDING', tone: 'sky' };
+  }
+  if (code === 'APPR') {
+    return { code, label: 'Approved · Await Accept', group: 'PENDING', tone: 'amber' };
+  }
+  if (code === 'ACCP') {
+    return { code, label: 'Accepted · Await Area Op', group: 'PENDING', tone: 'amber' };
+  }
+  if (code === 'ACCL') {
+    return { code, label: 'Acceptor Closed', group: 'CLOSURE', tone: 'amber' };
+  }
+  if (code === 'AROP') {
+    return { code, label: 'Area Cleared · Final Close', group: 'CLOSURE', tone: 'amber' };
+  }
+  if (code === 'CLSD' || code === 'CLOS') {
+    return { code, label: 'Closed', group: 'CLOSED', tone: 'teal' };
+  }
+  if (code === 'REJT' || code === 'REJC') {
+    return { code, label: 'Rejected', group: 'REJECTED', tone: 'rose' };
+  }
+  if (code === 'CANC') {
+    return { code, label: 'Cancelled', group: 'OTHER', tone: 'slate' };
+  }
+  if (code === 'ISOL') {
+    return { code, label: 'Isolated', group: 'ACTIVE', tone: 'sky' };
+  }
+  if (code === 'NORM') {
+    return { code, label: 'Normalized', group: 'CLOSED', tone: 'teal' };
+  }
+  return { code, label: code, group: 'OTHER', tone: 'slate' };
+}
+
+/**
+ * Checks whether an open/issued permit has passed its planned ValidToD + ValidToT window.
+ */
+export function isPermitOverdue(
+  p?: { Status?: string | null; ValidToD?: string | null; ValidToT?: string | null } | null,
+  now: Date = new Date()
+): boolean {
+  if (!p) return false;
+  const status = (p.Status || '').trim().toUpperCase();
+  if (['CLSD', 'CLOS', 'CANC', 'REJT', 'REJC', 'NORM'].includes(status)) {
+    return false;
+  }
+  if (!p.ValidToD) return false;
+  const endDt = parseSapDateTime(p.ValidToD, p.ValidToT || '23:59:59');
+  if (!endDt) return false;
+  return now.getTime() > endDt.getTime();
+}
+
+/**
+ * Identifies permits involving high-risk hazardous activities (anything beyond pure COLD work).
+ */
+export function isHighRiskPermitType(primaryType?: string | null, additionalTypes?: string[]): boolean {
+  const highRiskCodes = new Set(['HOT', 'CSE', 'CONF', 'EXCV', 'W@H', 'HGHT', 'ELEC', 'LBRK', 'LINE', 'RAD', 'RADP', 'CRANE', 'RIGG']);
+  const primary = normalizePermitType((primaryType || '').trim().toUpperCase());
+  if (highRiskCodes.has(primary)) return true;
+  return Array.isArray(additionalTypes) && additionalTypes.some((t) => highRiskCodes.has(normalizePermitType((t || '').trim().toUpperCase())));
+}
+
+/**
+ * Computes live wait duration (minutes) and current queue label for non-closed permits.
+ */
+export function getPermitPendingStageInfo(
+  p?: PermitInfoRecord | null,
+  now: Date = new Date()
+): { isPending: boolean; stageLabel: string; waitMin: number } {
+  if (!p) return { isPending: false, stageLabel: 'Unknown', waitMin: 0 };
+  const status = (p.Status || 'CRTD').trim().toUpperCase();
+  if (['CLSD', 'CLOS', 'CANC', 'REJT', 'REJC'].includes(status)) {
+    return { isPending: false, stageLabel: formatPermitStatusLabel(status).label, waitMin: 0 };
+  }
+
+  let since: Date | null = null;
+  let stageLabel = formatPermitStatusLabel(status).label;
+  if (['CRTD', 'DRAF', 'INTD', 'SUBM', 'HSE_A', 'AREA_A'].includes(status)) {
+    since = parseSapDateTime(p.Erdat, p.Erzet) || parseSapDateTime(p.ValidFromD, p.ValidFromT);
+    stageLabel = 'Awaiting Technical/Safety Approval';
+  } else if (status === 'APPR') {
+    since = parseSapDateTime(p.ApprovedDate, p.ApprovedTime) || parseSapDateTime(p.Erdat, p.Erzet);
+    stageLabel = 'Awaiting Field Acceptance';
+  } else if (status === 'ACCP') {
+    since = parseSapDateTime(p.Aedat, p.Aezet) || parseSapDateTime(p.ApprovedDate, p.ApprovedTime) || parseSapDateTime(p.Erdat, p.Erzet);
+    stageLabel = 'Awaiting Area Op Clearance';
+  } else if (status === 'ACTV' || status === 'ISSU' || status === 'ISSD') {
+    since = parseSapDateTime(p.IssuedDate, p.IssuedTime) || parseSapDateTime(p.ValidFromD, p.ValidFromT);
+    stageLabel = isPermitOverdue(p, now) ? 'Overdue Open on Floor' : 'Active Work in Progress';
+  } else if (status === 'ACCL' || status === 'AROP') {
+    since = parseSapDateTime(p.Aedat, p.Aezet) || parseSapDateTime(p.ValidToD, p.ValidToT);
+    stageLabel = status === 'ACCL' ? 'Awaiting Area De-Isolation Closure' : 'Awaiting Final Issuer Closure';
+  }
+
+  const waitMin = since ? Math.max(0, Math.round((now.getTime() - since.getTime()) / 60000)) : 0;
+  return { isPending: true, stageLabel, waitMin };
+}
+
+/**
+ * Computes percentile (e.g., P50 median, P90) over non-negative numeric durations.
+ */
+export function computeDurationPercentile(values: number[], percentile: number): number {
+  const valid = values.filter((v) => typeof v === 'number' && !isNaN(v) && v >= 0).sort((a, b) => a - b);
+  if (valid.length === 0) return -1;
+  if (valid.length === 1) return Math.round(valid[0]);
+  const idx = (percentile / 100) * (valid.length - 1);
+  const lower = Math.floor(idx);
+  const upper = Math.ceil(idx);
+  if (lower === upper) return Math.round(valid[lower]);
+  const weight = idx - lower;
+  return Math.round(valid[lower] * (1 - weight) + valid[upper] * weight);
+}
+
+/**
+ * Granular TAT Step Breakdown calculation matching live SAP S/4HANA audit logs & approval actions.
+ * Uses actual _AuditLog / _Approval / header timestamps and marks unmeasured intervals honestly (-1 / '—')
+ * instead of fabricating synthetic durations when SAP audit data has not yet been loaded.
  */
 export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitTat {
   const permitNo = p.Permit_No || 'UNKNOWN';
   const permitType = normalizePermitType((p.PermitType || 'COLD').trim().toUpperCase());
   const department = p.ExecDept || p.Arbpl || 'Mechanical Maintenance';
   const status = (p.Status || 'CRTD').trim().toUpperCase();
+  const pendingInfo = getPermitPendingStageInfo(p);
 
   const pAny = p as any;
-  const auditLogs: any[] = Array.isArray(pAny._AuditLog) ? pAny._AuditLog : [];
+  const rawAuditLogs: any[] = Array.isArray(pAny._AuditLog) ? pAny._AuditLog : [];
+  // Sort chronologically (oldest -> newest) so step correlation works even when API returns newest-first
+  const auditLogs = [...rawAuditLogs].sort((a, b) => {
+    const da = parseSapDateTime(a?.EventAt)?.getTime() || 0;
+    const db = parseSapDateTime(b?.EventAt)?.getTime() || 0;
+    return da - db;
+  });
   const approvals: any[] = Array.isArray(pAny._Approval) ? pAny._Approval : [];
 
-  // 1. Extract dates from AuditLog if present
+  const hasAuditLogs = auditLogs.length > 0;
+  const hasHeaderTiming = Boolean(
+    approvals.length > 0 ||
+    (p.VerifiedDate && p.VerifiedTime) ||
+    (p.ApprovedDate && p.ApprovedTime) ||
+    (p.IssuedDate && p.IssuedTime)
+  );
+  const dataSource: DetailedPermitTat['dataSource'] = hasAuditLogs
+    ? 'audit_log'
+    : hasHeaderTiming
+    ? 'sap_headers'
+    : 'unmeasured';
+
+  // 1. Extract dates from chronologically sorted AuditLog if present
   const findAudit = (actionNames: string | string[], statusNames?: string | string[]) => {
     const actions = Array.isArray(actionNames) ? actionNames : [actionNames];
     const statuses = statusNames ? (Array.isArray(statusNames) ? statusNames : [statusNames]) : [];
@@ -850,30 +1020,23 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
   const aropAuditDate = findAudit(['AREA_OPERATOR_CLOSE', 'AROP'], ['AROP']);
   const closeAuditDate = findAudit(['ISSUER_CLOSE', 'CLOSE', 'CLSD'], ['CLSD', 'CLOS']);
 
-  // 2. Extract from Approvals / Header
-  const createHeaderDate = parseSapDateTime(p.Erdat, p.Erzet);
-  const createDate = createAuditDate || createHeaderDate || parseSapDateTime(p.ValidFromD, p.ValidFromT) || new Date();
+  const gasTestApplicable =
+    p.GasTestRequired === 'X' ||
+    p.GasTestRequired === 'Y' ||
+    Boolean(gasCreateAuditDate) ||
+    ['HOT', 'CSE', 'CONF'].includes(permitType);
+  const tier2Applicable = permitType !== 'COLD';
 
-  // Gas test or prerequisite
-  let gasDate = gasCreateAuditDate;
-  if (!gasDate) {
-    if (approvals.length > 0) {
-      const dates = approvals
-        .map((a: any) => parseSapDateTime(a.ActionDate, a.ActionTime))
-        .filter((d: any): d is Date => d !== null);
-      if (dates.length > 0) {
-        const earliestAppr = new Date(Math.min(...dates.map(d => d.getTime())));
-        if (earliestAppr.getTime() > createDate.getTime()) {
-          gasDate = new Date(createDate.getTime() + Math.min(31000, Math.round((earliestAppr.getTime() - createDate.getTime()) * 0.4)));
-        }
-      }
-    } else if (p.VerifiedDate && p.VerifiedTime) {
-      gasDate = parseSapDateTime(p.VerifiedDate, p.VerifiedTime);
-    }
+  // 2. Extract from Header / Approvals (NO fabricated clock fallbacks!)
+  const createHeaderDate = parseSapDateTime(p.Erdat, p.Erzet);
+  const createDate = createAuditDate || createHeaderDate || parseSapDateTime(p.ValidFromD, p.ValidFromT);
+
+  let gasDate: Date | null = gasCreateAuditDate;
+  if (!gasDate && gasTestApplicable && p.VerifiedDate && p.VerifiedTime) {
+    gasDate = parseSapDateTime(p.VerifiedDate, p.VerifiedTime);
   }
 
-  // Approver 1
-  let appr1Date = appr1AuditDate;
+  let appr1Date: Date | null = appr1AuditDate;
   if (!appr1Date && approvals.length > 0) {
     const a1 = approvals.find((a: any) => a.RoleId === 'PTW_APPR1' || a.SeqNo === '1' || a.SeqNo === '001');
     if (a1) appr1Date = parseSapDateTime(a1.ActionDate, a1.ActionTime);
@@ -882,8 +1045,7 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
     appr1Date = parseSapDateTime(p.VerifiedDate, p.VerifiedTime);
   }
 
-  // Approver 2
-  let appr2Date = appr2AuditDate;
+  let appr2Date: Date | null = appr2AuditDate;
   if (!appr2Date && approvals.length > 0) {
     const a2 = approvals.find((a: any) => a.RoleId === 'PTW_APPR2' || a.SeqNo === '2' || a.SeqNo === '002');
     if (a2) appr2Date = parseSapDateTime(a2.ActionDate, a2.ActionTime);
@@ -892,49 +1054,45 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
     appr2Date = parseSapDateTime(p.ApprovedDate, p.ApprovedTime);
   }
 
-  // Acceptor
-  let acceptorDate = acceptorAuditDate;
+  let acceptorDate: Date | null = acceptorAuditDate;
   if (!acceptorDate && approvals.length > 0) {
     const accp = approvals.find((a: any) => a.RoleId === 'PTW_ACCP' || a.RoleId === 'ACCEPTOR');
     if (accp) acceptorDate = parseSapDateTime(accp.ActionDate, accp.ActionTime);
   }
-  if (!acceptorDate && ['ACCP', 'ACTV', 'ISSU', 'ACCL', 'AROP', 'CLSD'].includes(status)) {
-    if (appr2Date) {
-      acceptorDate = new Date(appr2Date.getTime() + 11000);
-    }
-  }
 
-  // Area Operator
-  let areaOpDate = areaOpAuditDate;
+  let areaOpDate: Date | null = areaOpAuditDate;
   if (!areaOpDate && p.IssuedDate && p.IssuedTime) {
     areaOpDate = parseSapDateTime(p.IssuedDate, p.IssuedTime);
   }
-  if (!areaOpDate && ['ACTV', 'ISSU', 'ACCL', 'AROP', 'CLSD'].includes(status)) {
-    if (acceptorDate) {
-      areaOpDate = new Date(acceptorDate.getTime() + 9000);
-    } else {
-      areaOpDate = parseSapDateTime(p.ValidFromD, p.ValidFromT);
-    }
-  }
 
-  // Defaults ensuring realistic live step progression for permits without detailed sub-second CDS events
-  if (!gasDate) gasDate = new Date(createDate.getTime() + 31000);
-  if (!appr1Date) appr1Date = new Date(gasDate.getTime() + 10000);
-  if (!appr2Date) appr2Date = new Date(appr1Date.getTime() + 6000);
-  if (!acceptorDate) acceptorDate = new Date(appr2Date.getTime() + 11000);
-  if (!areaOpDate) areaOpDate = new Date(acceptorDate.getTime() + 9000);
-
-  // Interval differences in seconds matching wall-clock displayed times (HH:mm:ss)
   const secDiff = (end: Date, start: Date) =>
     Math.max(0, Math.floor(end.getTime() / 1000) - Math.floor(start.getTime() / 1000));
 
-  // --- Issuance TAT (TAT 1..5) ---
-  const tat1Sec = secDiff(gasDate, createDate);
-  const tat2Sec = secDiff(appr1Date, gasDate);
-  const tat3Sec = secDiff(appr2Date, appr1Date);
-  const tat4Sec = secDiff(acceptorDate, appr2Date);
-  const tat5Sec = secDiff(areaOpDate, acceptorDate);
-  const issuanceTatSec = tat1Sec + tat2Sec + tat3Sec + tat4Sec + tat5Sec;
+  // --- Issuance TAT (TAT 1..5): compute only from real observed anchor timestamps ---
+  const tat1Sec = createDate && gasDate ? secDiff(gasDate, createDate) : -1;
+  const tat2Start = gasDate || createDate;
+  const tat2Sec = tat2Start && appr1Date ? secDiff(appr1Date, tat2Start) : -1;
+  const tat3Start = appr1Date || tat2Start;
+  const tat3Sec = tat3Start && appr2Date ? secDiff(appr2Date, tat3Start) : -1;
+  const tat4Start = appr2Date || appr1Date || tat2Start;
+  const tat4Sec = tat4Start && acceptorDate ? secDiff(acceptorDate, tat4Start) : -1;
+  const tat5Start = acceptorDate || tat4Start;
+  const tat5Sec = tat5Start && areaOpDate ? secDiff(areaOpDate, tat5Start) : -1;
+
+  const issuanceEndAnchor = areaOpDate || acceptorDate || appr2Date || appr1Date;
+  const hasMeasuredIssuance = Boolean(
+    createDate &&
+    issuanceEndAnchor &&
+    (hasAuditLogs || hasHeaderTiming)
+  );
+
+  // Sum measured micro-steps when end-to-end audit events exist, or measure Create -> Final Issuance Header
+  const measuredIssuanceParts = [tat1Sec, tat2Sec, tat3Sec, tat4Sec, tat5Sec].filter((v) => v >= 0);
+  const issuanceTatSec = hasMeasuredIssuance
+    ? hasAuditLogs && measuredIssuanceParts.length > 0
+      ? measuredIssuanceParts.reduce((a, b) => a + b, 0)
+      : secDiff(issuanceEndAnchor!, createDate!)
+    : -1;
 
   // --- Closing Stages & Steps (TAT C1..C4) ---
   const isWorkFinished = p.WorkCompleted === 'X' || ['ACCL', 'AROP', 'CLSD', 'CLOS'].includes(status);
@@ -942,88 +1100,92 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
   const isAropFinished = p.ClosedByAreaOpp === 'X' || ['AROP', 'CLSD', 'CLOS'].includes(status);
   const isClosed = ['CLSD', 'CLOS'].includes(status);
 
-  // Closing Step 1: Work Completion Confirmation
-  let workCompleteDate = workCompleteAuditDate;
-  if (!workCompleteDate && isWorkFinished) {
-    workCompleteDate = parseSapDateTime(p.ValidToD, p.ValidToT) || (p.Aedat ? parseSapDateTime(p.Aedat, p.Aezet) : null);
-  }
-  let workFinishDate = parseSapDateTime(p.ValidToD, p.ValidToT);
-  if (!workFinishDate) {
-    if (workCompleteDate) {
-      workFinishDate = new Date(workCompleteDate.getTime() - 24000);
-    } else {
-      workFinishDate = new Date(areaOpDate.getTime() + 21600000);
-    }
-  }
-  if (!workCompleteDate && isWorkFinished) {
-    workCompleteDate = new Date(workFinishDate.getTime() + 24000);
+  const workFinishDate = parseSapDateTime(p.ValidToD, p.ValidToT);
+  let workCompleteDate: Date | null = workCompleteAuditDate;
+  if (!workCompleteDate && isWorkFinished && !hasAuditLogs && p.Aedat && p.Aezet) {
+    workCompleteDate = parseSapDateTime(p.Aedat, p.Aezet);
   }
 
-  // Closing Step 2: Acceptor Handover (ACCL)
-  let acclDate = acclAuditDate;
-  if (!acclDate && isAcclFinished) {
-    acclDate = workCompleteDate ? new Date(workCompleteDate.getTime() + 25000) : null;
-  }
-
-  // Closing Step 3: Area Operator Site Clearance (AROP)
-  let aropDate = aropAuditDate;
-  if (!aropDate && isAropFinished) {
-    aropDate = acclDate ? new Date(acclDate.getTime() + 40000) : null;
-  }
-
-  // Closing Step 4: Issuer Final Closure & Archival (CLSD)
-  let closedDate = closeAuditDate;
+  const acclDate: Date | null = acclAuditDate;
+  const aropDate: Date | null = aropAuditDate;
+  let closedDate: Date | null = closeAuditDate;
   if (!closedDate && isClosed) {
     closedDate = parseSapDateTime(p.Aedat, p.Aezet) || (p.LastChangedAt ? parseSapDateTime(p.LastChangedAt) : null);
-    if (!closedDate && aropDate) {
-      closedDate = new Date(aropDate.getTime() + 30000);
-    }
   }
 
-  // Closing interval differences in seconds
-  const tatC1Sec = isWorkFinished && workCompleteDate && workFinishDate ? secDiff(workCompleteDate, workFinishDate) : 0;
-  const tatC2Sec = isAcclFinished && acclDate && workCompleteDate ? secDiff(acclDate, workCompleteDate) : 0;
-  const tatC3Sec = isAropFinished && aropDate && acclDate ? secDiff(aropDate, acclDate) : 0;
-  const tatC4Sec = isClosed && closedDate && aropDate ? secDiff(closedDate, aropDate) : 0;
-  const closingTatSec = isClosed || isAropFinished || isAcclFinished || isWorkFinished
-    ? (tatC1Sec + tatC2Sec + tatC3Sec + tatC4Sec)
-    : 0;
+  const tatC1Sec = isWorkFinished && workCompleteDate && workFinishDate ? secDiff(workCompleteDate, workFinishDate) : -1;
+  const tatC2Sec = isAcclFinished && acclDate && (workCompleteDate || workFinishDate)
+    ? secDiff(acclDate, (workCompleteDate || workFinishDate)!)
+    : -1;
+  const tatC3Sec = isAropFinished && aropDate && acclDate ? secDiff(aropDate, acclDate) : -1;
+  const tatC4Sec = isClosed && closedDate && aropDate ? secDiff(closedDate, aropDate) : -1;
 
-  const workTatSec = workFinishDate ? secDiff(workFinishDate, areaOpDate) : (status === 'ACTV' ? secDiff(new Date(), areaOpDate) : 21600);
-  const totalCycleTatSec = issuanceTatSec + workTatSec + closingTatSec;
+  const measuredClosingParts = [tatC1Sec, tatC2Sec, tatC3Sec, tatC4Sec].filter((v) => v >= 0);
+  const hasMeasuredClosing = Boolean(
+    measuredClosingParts.length > 0 ||
+    (isClosed && closedDate && (workCompleteDate || workFinishDate || areaOpDate))
+  );
 
-  // Rating evaluations: Excellent (<60s), Optimal (<15m), Acceptable (<45m), Overrun (>45m)
+  const closingTatSec = measuredClosingParts.length > 0
+    ? measuredClosingParts.reduce((a, b) => a + b, 0)
+    : isClosed && closedDate && (workCompleteDate || workFinishDate)
+    ? secDiff(closedDate, (workCompleteDate || workFinishDate)!)
+    : -1;
+
+  // Prefer actual execution time (WorkComplete - Issued) if both real events exist, else planned ValidTo - Issued
+  const validFromDate = parseSapDateTime(p.ValidFromD, p.ValidFromT);
+  const effectiveExecStart = areaOpDate || validFromDate;
+  const effectiveExecEnd = workCompleteAuditDate || workFinishDate;
+  const workTatSec = effectiveExecStart && effectiveExecEnd && effectiveExecEnd.getTime() >= effectiveExecStart.getTime()
+    ? secDiff(effectiveExecEnd, effectiveExecStart)
+    : status === 'ACTV' || status === 'ISSU'
+    ? effectiveExecStart
+      ? secDiff(new Date(), effectiveExecStart)
+      : -1
+    : -1;
+
+  const totalCycleTatSec =
+    issuanceTatSec >= 0 || closingTatSec >= 0 || workTatSec >= 0
+      ? Math.max(0, issuanceTatSec) + Math.max(0, workTatSec) + Math.max(0, closingTatSec)
+      : -1;
+
+  // Rating evaluations aligned with GFL SLA benchmarks
   const getRating = (sec: number, maxOptimalSec = 60, maxAcceptableSec = 1800) => {
-    if (sec <= 60) return { rating: 'excellent', label: '🟢 Excellent' };
-    if (sec <= maxOptimalSec) return { rating: 'optimal', label: '🟢 Optimal' };
-    if (sec <= maxAcceptableSec) return { rating: 'acceptable', label: '🟡 Acceptable' };
-    return { rating: 'overrun', label: '🔴 Overrun' };
+    if (sec < 0) return { rating: 'optimal' as const, label: '—' };
+    if (sec <= 60) return { rating: 'excellent' as const, label: '🟢 Excellent' };
+    if (sec <= maxOptimalSec) return { rating: 'optimal' as const, label: '🟢 Optimal' };
+    if (sec <= maxAcceptableSec) return { rating: 'acceptable' as const, label: '🟡 Acceptable' };
+    return { rating: 'overrun' as const, label: '🔴 Overrun' };
   };
 
-  const tat1R = getRating(tat1Sec, 1800);
-  const tat2R = getRating(tat2Sec, 1200);
-  const tat3R = getRating(tat3Sec, 1200);
-  const tat4R = getRating(tat4Sec, 1200);
-  const tat5R = getRating(tat5Sec, 1200);
-  const issuanceR = issuanceTatSec <= 120
-    ? { rating: 'optimal', label: '🟢 Optimal' }
+  const tat1R = getRating(tat1Sec, 1800, 3600);
+  const tat2R = getRating(tat2Sec, 1200, 3600);
+  const tat3R = getRating(tat3Sec, 1200, 3600);
+  const tat4R = getRating(tat4Sec, 1200, 3600);
+  const tat5R = getRating(tat5Sec, 1200, 3600);
+  const issuanceR = issuanceTatSec < 0
+    ? { rating: 'optimal' as const, label: '⏳ Sync Pending' }
     : issuanceTatSec <= 3600
-    ? { rating: 'optimal', label: '🟢 Optimal' }
+    ? { rating: 'optimal' as const, label: '🟢 Optimal' }
     : issuanceTatSec <= 7200
-    ? { rating: 'acceptable', label: '🟡 Acceptable' }
-    : { rating: 'overrun', label: '🔴 Overrun' };
+    ? { rating: 'acceptable' as const, label: '🟡 Acceptable' }
+    : { rating: 'overrun' as const, label: '🔴 Overrun' };
 
-  const tatC1R = getRating(tatC1Sec, 900);
-  const tatC2R = getRating(tatC2Sec, 900);
-  const tatC3R = getRating(tatC3Sec, 1800);
-  const tatC4R = getRating(tatC4Sec, 900);
-  const closingR = closingTatSec <= 120
-    ? { rating: 'optimal', label: '🟢 Optimal' }
+  const tatC1R = getRating(tatC1Sec, 900, 1800);
+  const tatC2R = getRating(tatC2Sec, 900, 1800);
+  const tatC3R = getRating(tatC3Sec, 1800, 2700);
+  const tatC4R = getRating(tatC4Sec, 900, 1800);
+  const closingR = closingTatSec < 0
+    ? { rating: 'optimal' as const, label: hasAuditLogs ? '—' : '⏳ Sync Pending' }
     : closingTatSec <= 2700
-    ? { rating: 'optimal', label: '🟢 Optimal' }
+    ? { rating: 'optimal' as const, label: '🟢 Optimal' }
     : closingTatSec <= 3600
-    ? { rating: 'acceptable', label: '🟡 Acceptable' }
-    : { rating: 'overrun', label: '🔴 Overrun' };
+    ? { rating: 'acceptable' as const, label: '🟡 Acceptable' }
+    : { rating: 'overrun' as const, label: '🔴 Overrun' };
+
+  const pastApproval1 = ['APPR', 'ACCP', 'ACTV', 'ISSU', 'ISSD', 'ACCL', 'AROP', 'CLSD', 'CLOS'].includes(status);
+  const pastAcceptor = ['ACCP', 'ACTV', 'ISSU', 'ISSD', 'ACCL', 'AROP', 'CLSD', 'CLOS'].includes(status);
+  const pastAreaOp = ['ACTV', 'ISSU', 'ISSD', 'ACCL', 'AROP', 'CLSD', 'CLOS'].includes(status);
 
   // 1. Issuance Steps (TAT 1..5)
   const steps: GranularTatStep[] = [
@@ -1031,65 +1193,65 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       stepNo: 1,
       id: 'tat1_gas_prep',
       stage: 'issuance',
-      label: 'Gas Test / Isolation Prep Logged',
+      label: gasTestApplicable ? 'Gas Test / Isolation Prep Logged' : 'Safety Prep Check (No Gas Req)',
       fromEvent: 'Permit Created',
-      toEvent: 'Gas Test Logged',
+      toEvent: gasTestApplicable ? 'Gas Test Logged' : 'Prep Verified',
       startTimestamp: extractLocalTimeString(createDate),
       endTimestamp: extractLocalTimeString(gasDate),
       durationSec: tat1Sec,
       durationFormatted: formatDurationSeconds(tat1Sec, true),
-      performance: tat1R.rating as any,
+      performance: tat1R.rating,
       performanceLabel: tat1R.label,
       actor: p.SupvName || p.Ernam || 'Gas Tester',
-      status: 'completed',
+      status: gasDate || pastApproval1 ? 'completed' : status === 'INTD' || status === 'CRTD' ? 'in_progress' : 'pending',
     },
     {
       stepNo: 2,
       id: 'tat2_appr1',
       stage: 'issuance',
       label: 'Approver 1 Review & Signed',
-      fromEvent: 'Gas Test Logged',
+      fromEvent: gasDate ? 'Gas Test Logged' : 'Permit Created',
       toEvent: 'Approver 1 Signed',
-      startTimestamp: extractLocalTimeString(gasDate),
+      startTimestamp: extractLocalTimeString(tat2Start),
       endTimestamp: extractLocalTimeString(appr1Date),
       durationSec: tat2Sec,
       durationFormatted: formatDurationSeconds(tat2Sec, true),
-      performance: tat2R.rating as any,
+      performance: tat2R.rating,
       performanceLabel: tat2R.label,
       actor: p.VerifiedBy || 'PTW_APPR1',
-      status: 'completed',
+      status: appr1Date || pastApproval1 ? 'completed' : status === 'INTD' || status === 'CRTD' ? 'in_progress' : 'pending',
     },
     {
       stepNo: 3,
       id: 'tat3_appr2',
       stage: 'issuance',
-      label: 'Approver 2 Review & Authorization',
+      label: tier2Applicable ? 'Approver 2 Review & Authorization' : 'Tier 2 Review (Optional / Skipped)',
       fromEvent: 'Approver 1 Signed',
       toEvent: 'Approver 2 Signed',
-      startTimestamp: extractLocalTimeString(appr1Date),
+      startTimestamp: extractLocalTimeString(tat3Start),
       endTimestamp: extractLocalTimeString(appr2Date),
       durationSec: tat3Sec,
       durationFormatted: formatDurationSeconds(tat3Sec, true),
-      performance: tat3R.rating as any,
+      performance: tat3R.rating,
       performanceLabel: tat3R.label,
       actor: p.ApprovedBy || 'PTW_APPR2',
-      status: 'completed',
+      status: appr2Date || pastApproval1 ? 'completed' : appr1Date ? 'in_progress' : 'pending',
     },
     {
       stepNo: 4,
       id: 'tat4_acceptor',
       stage: 'issuance',
       label: 'Permit Acceptor Acceptance (Sec K)',
-      fromEvent: 'Approver 2 Signed',
+      fromEvent: 'Approver Signed',
       toEvent: 'Acceptor Accepted',
-      startTimestamp: extractLocalTimeString(appr2Date),
+      startTimestamp: extractLocalTimeString(tat4Start),
       endTimestamp: extractLocalTimeString(acceptorDate),
       durationSec: tat4Sec,
       durationFormatted: formatDurationSeconds(tat4Sec, true),
-      performance: tat4R.rating as any,
+      performance: tat4R.rating,
       performanceLabel: tat4R.label,
       actor: p.SupvName || 'PTW_ACCP',
-      status: ['ACCP', 'ACTV', 'ISSU', 'ACCL', 'AROP', 'CLSD'].includes(status) ? 'completed' : 'in_progress',
+      status: acceptorDate || pastAcceptor ? 'completed' : status === 'APPR' ? 'in_progress' : 'pending',
     },
     {
       stepNo: 5,
@@ -1098,14 +1260,14 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       label: 'Area Operator Clearance & Issuance',
       fromEvent: 'Acceptor Accepted',
       toEvent: 'Area Operator Signed',
-      startTimestamp: extractLocalTimeString(acceptorDate),
+      startTimestamp: extractLocalTimeString(tat5Start),
       endTimestamp: extractLocalTimeString(areaOpDate),
       durationSec: tat5Sec,
       durationFormatted: formatDurationSeconds(tat5Sec, true),
-      performance: tat5R.rating as any,
+      performance: tat5R.rating,
       performanceLabel: tat5R.label,
-      actor: p.PermitIssuer || 'PTW_AROP',
-      status: ['ACTV', 'ISSU', 'ACCL', 'AROP', 'CLSD'].includes(status) ? 'completed' : 'pending',
+      actor: p.IssuedBy || p.PermitIssuer || 'PTW_AROP',
+      status: areaOpDate || pastAreaOp ? 'completed' : status === 'ACCP' ? 'in_progress' : 'pending',
     },
   ];
 
@@ -1122,10 +1284,10 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       endTimestamp: workCompleteDate ? extractLocalTimeString(workCompleteDate) : undefined,
       durationSec: tatC1Sec,
       durationFormatted: formatDurationSeconds(tatC1Sec, true),
-      performance: tatC1R.rating as any,
+      performance: tatC1R.rating,
       performanceLabel: tatC1R.label,
       actor: p.SupvName || 'Permit Acceptor',
-      status: isWorkFinished ? 'completed' : 'pending',
+      status: isWorkFinished ? 'completed' : pastAreaOp ? 'in_progress' : 'pending',
     },
     {
       stepNo: 'C2',
@@ -1138,10 +1300,10 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       endTimestamp: acclDate ? extractLocalTimeString(acclDate) : undefined,
       durationSec: tatC2Sec,
       durationFormatted: formatDurationSeconds(tatC2Sec, true),
-      performance: tatC2R.rating as any,
+      performance: tatC2R.rating,
       performanceLabel: tatC2R.label,
       actor: p.SupvName || 'Permit Acceptor',
-      status: isAcclFinished ? 'completed' : (isWorkFinished ? 'in_progress' : 'pending'),
+      status: isAcclFinished ? 'completed' : isWorkFinished ? 'in_progress' : 'pending',
     },
     {
       stepNo: 'C3',
@@ -1154,10 +1316,10 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       endTimestamp: aropDate ? extractLocalTimeString(aropDate) : undefined,
       durationSec: tatC3Sec,
       durationFormatted: formatDurationSeconds(tatC3Sec, true),
-      performance: tatC3R.rating as any,
+      performance: tatC3R.rating,
       performanceLabel: tatC3R.label,
-      actor: p.PermitIssuer || 'Area Operator',
-      status: isAropFinished ? 'completed' : (isAcclFinished ? 'in_progress' : 'pending'),
+      actor: p.IssuedBy || p.PermitIssuer || 'Area Operator',
+      status: isAropFinished ? 'completed' : isAcclFinished ? 'in_progress' : 'pending',
     },
     {
       stepNo: 'C4',
@@ -1170,10 +1332,10 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       endTimestamp: closedDate ? extractLocalTimeString(closedDate) : undefined,
       durationSec: tatC4Sec,
       durationFormatted: formatDurationSeconds(tatC4Sec, true),
-      performance: tatC4R.rating as any,
+      performance: tatC4R.rating,
       performanceLabel: tatC4R.label,
       actor: p.Aenam || p.PermitIssuer || 'Permit Issuer',
-      status: isClosed ? 'completed' : (isAropFinished ? 'in_progress' : 'pending'),
+      status: isClosed ? 'completed' : isAropFinished ? 'in_progress' : 'pending',
     },
   ];
 
@@ -1184,6 +1346,16 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
     permitType,
     department,
     status,
+    isAuditSynced: hasAuditLogs,
+    hasMeasuredIssuance,
+    hasMeasuredClosing,
+    dataSource,
+    gasTestApplicable,
+    tier2Applicable,
+    isLivePending: pendingInfo.isPending,
+    pendingStageLabel: pendingInfo.stageLabel,
+    pendingAgeMin: pendingInfo.waitMin,
+
     createdTime: extractLocalTimeString(createDate),
     gasTestTime: extractLocalTimeString(gasDate),
     appr1Time: extractLocalTimeString(appr1Date),
@@ -1281,14 +1453,20 @@ export function formatDurationMinutes(minutes?: number | null): string {
  */
 export function calculatePermitTat(p: PermitInfoRecord): PermitTatBreakdown {
   const status = (p.Status || 'CRTD').trim().toUpperCase();
+  const pendingInfo = getPermitPendingStageInfo(p);
 
   // 1. Creation Timestamps
-  const createStart = parseSapDateTime(p.Erdat, p.Erzet) || parseSapDateTime(p.ValidFromD, p.ValidFromT) || new Date();
+  const createStart = parseSapDateTime(p.Erdat, p.Erzet) || parseSapDateTime(p.ValidFromD, p.ValidFromT);
 
   // Earliest approval / submission timestamp
   const pAny = p as any;
   const approvals: any[] = Array.isArray(pAny._Approval) ? pAny._Approval : [];
-  const auditLogs: any[] = Array.isArray(pAny._AuditLog) ? pAny._AuditLog : [];
+  const rawAuditLogs: any[] = Array.isArray(pAny._AuditLog) ? pAny._AuditLog : [];
+  const auditLogs = [...rawAuditLogs].sort((a, b) => {
+    const da = parseSapDateTime(a?.EventAt)?.getTime() || 0;
+    const db = parseSapDateTime(b?.EventAt)?.getTime() || 0;
+    return da - db;
+  });
 
   let earliestApprDate: Date | null = null;
   if (approvals.length > 0) {
@@ -1317,26 +1495,28 @@ export function calculatePermitTat(p: PermitInfoRecord): PermitTatBreakdown {
   const validFromDate = parseSapDateTime(p.ValidFromD, p.ValidFromT);
   const validToDate = parseSapDateTime(p.ValidToD, p.ValidToT);
   const changedDate = parseSapDateTime(p.Aedat, p.Aezet) || (p.LastChangedAt ? parseSapDateTime(p.LastChangedAt) : null);
+  const workCompleteAudit = auditLogs.find((l: any) => l.Action === 'WORK_COMPLETE' && l.EventAt);
+  const workCompleteAuditDate = workCompleteAudit ? parseSapDateTime(workCompleteAudit.EventAt) : null;
 
   // --- Step 1: Creation TAT ---
   let creationTatMin: number | undefined;
-  let creationStatus: PermitTatStep['status'] = 'completed';
+  let creationStatus: PermitTatStep['status'] = 'na';
+  let hasMeasuredCreation = false;
   const creationEnd = earliestApprDate || earliestAuditAfterCreate || verifiedDate || approvedDate;
 
   if (status === 'CRTD' || status === 'INTD' || status === 'DRAF') {
-    if (!creationEnd) {
+    if (!creationEnd && createStart) {
       creationStatus = 'in_progress';
       creationTatMin = Math.max(0, Math.round((Date.now() - createStart.getTime()) / 60000));
-    } else {
+    } else if (creationEnd && createStart) {
+      creationStatus = 'completed';
+      hasMeasuredCreation = true;
       creationTatMin = Math.max(0, Math.round((creationEnd.getTime() - createStart.getTime()) / 60000));
     }
-  } else {
-    // Already submitted / approved / closed
-    if (creationEnd && creationEnd.getTime() >= createStart.getTime()) {
-      creationTatMin = Math.max(0, Math.round((creationEnd.getTime() - createStart.getTime()) / 60000));
-    } else {
-      creationTatMin = 15; // Benchmark standard draft completion
-    }
+  } else if (createStart && creationEnd && creationEnd.getTime() >= createStart.getTime()) {
+    creationStatus = 'completed';
+    hasMeasuredCreation = true;
+    creationTatMin = Math.max(0, Math.round((creationEnd.getTime() - createStart.getTime()) / 60000));
   }
 
   // --- Step 2: Approval TAT ---
@@ -1353,82 +1533,102 @@ export function calculatePermitTat(p: PermitInfoRecord): PermitTatBreakdown {
     }
   }
 
-  if (!approvalEnd && (status === 'ACTV' || status === 'ISSU' || status === 'ISSD' || status === 'ACCP' || status === 'CLSD' || status === 'CLOS')) {
-    approvalEnd = validFromDate || changedDate || approvalStart;
-  }
-
   let approvalTatMin: number | undefined;
   let approvalStatus: PermitTatStep['status'] = 'pending';
+  let hasMeasuredApproval = false;
 
   if (['SUBM', 'HSE_A', 'AREA_A', 'APPR', 'ACCP'].includes(status)) {
-    if (approvalEnd && approvalEnd.getTime() >= approvalStart.getTime()) {
+    if (approvalStart && approvalEnd && approvalEnd.getTime() >= approvalStart.getTime()) {
       approvalTatMin = Math.max(0, Math.round((approvalEnd.getTime() - approvalStart.getTime()) / 60000));
       approvalStatus = 'completed';
-    } else {
+      hasMeasuredApproval = true;
+    } else if (approvalStart) {
       approvalStatus = 'in_progress';
       approvalTatMin = Math.max(0, Math.round((Date.now() - approvalStart.getTime()) / 60000));
     }
   } else if (['ACTV', 'ISSU', 'ISSD', 'ACCL', 'AROP', 'CLSD', 'CLOS'].includes(status)) {
-    approvalStatus = 'completed';
-    if (approvalEnd && approvalEnd.getTime() >= approvalStart.getTime()) {
+    if (approvalStart && approvalEnd && approvalEnd.getTime() >= approvalStart.getTime()) {
+      approvalStatus = 'completed';
+      hasMeasuredApproval = true;
       approvalTatMin = Math.max(0, Math.round((approvalEnd.getTime() - approvalStart.getTime()) / 60000));
+    } else if (approvalStart && (validFromDate || changedDate)) {
+      const proxyEnd = validFromDate || changedDate;
+      if (proxyEnd && proxyEnd.getTime() >= approvalStart.getTime()) {
+        approvalStatus = 'completed';
+        hasMeasuredApproval = true;
+        approvalTatMin = Math.max(0, Math.round((proxyEnd.getTime() - approvalStart.getTime()) / 60000));
+      } else {
+        approvalStatus = 'na';
+      }
     } else {
-      approvalTatMin = 45; // Benchmark average approval cycle
+      approvalStatus = 'na';
     }
   } else if (status === 'CRTD' || status === 'INTD' || status === 'DRAF') {
     approvalStatus = 'pending';
   }
 
   // --- Step 3: Work Execution TAT ---
-  const workStart = validFromDate || approvalEnd || approvalStart;
+  const workStart = issuedDate || validFromDate || approvalEnd || approvalStart;
   let workEnd: Date | null = null;
   const isWorkFinished = p.WorkCompleted === 'X' || p.ClosedByAcceptor === 'X' || ['ACCL', 'AROP', 'CLSD', 'CLOS'].includes(status);
 
   if (isWorkFinished) {
-    workEnd = validToDate || changedDate || workStart;
+    workEnd = workCompleteAuditDate || validToDate || changedDate;
   }
 
   let workTatMin: number | undefined;
   let workStatus: PermitTatStep['status'] = 'pending';
 
   if (status === 'ACTV' || status === 'ISSU' || status === 'ISSD') {
-    workStatus = 'in_progress';
-    workTatMin = Math.max(0, Math.round((Date.now() - workStart.getTime()) / 60000));
+    if (workStart) {
+      workStatus = 'in_progress';
+      workTatMin = Math.max(0, Math.round((Date.now() - workStart.getTime()) / 60000));
+    }
   } else if (isWorkFinished) {
-    workStatus = 'completed';
-    if (workEnd && workEnd.getTime() >= workStart.getTime()) {
+    if (workStart && workEnd && workEnd.getTime() >= workStart.getTime()) {
+      workStatus = 'completed';
       workTatMin = Math.max(0, Math.round((workEnd.getTime() - workStart.getTime()) / 60000));
     } else {
-      workTatMin = 360; // 6-hour standard shift work
+      workStatus = 'na';
     }
   }
 
   // --- Step 4: Permit Closing TAT ---
-  const closingStart = workEnd || workStart;
+  const closingStart = workCompleteAuditDate || validToDate || changedDate || workStart;
   let closingEnd: Date | null = null;
   const isClosed = status === 'CLSD' || status === 'CLOS';
 
-  if (isClosed) {
-    closingEnd = changedDate || validToDate || closingStart;
+  const closeAudit = auditLogs.find((l: any) => ['ISSUER_CLOSE', 'CLOSE', 'CLSD'].includes(l.Action) && l.EventAt);
+  if (closeAudit) {
+    closingEnd = parseSapDateTime(closeAudit.EventAt);
+  } else if (isClosed) {
+    closingEnd = changedDate || validToDate;
   }
 
   let closingTatMin: number | undefined;
   let closingStatus: PermitTatStep['status'] = 'pending';
+  let hasMeasuredClosing = false;
 
   if (status === 'ACCL' || status === 'AROP') {
-    closingStatus = 'in_progress';
-    closingTatMin = Math.max(0, Math.round((Date.now() - closingStart.getTime()) / 60000));
+    if (closingStart) {
+      closingStatus = 'in_progress';
+      closingTatMin = Math.max(0, Math.round((Date.now() - closingStart.getTime()) / 60000));
+    }
   } else if (isClosed) {
-    closingStatus = 'completed';
-    if (closingEnd && closingEnd.getTime() >= closingStart.getTime()) {
+    if (closingStart && closingEnd && closingEnd.getTime() >= closingStart.getTime()) {
+      closingStatus = 'completed';
+      hasMeasuredClosing = true;
       closingTatMin = Math.max(0, Math.round((closingEnd.getTime() - closingStart.getTime()) / 60000));
     } else {
-      closingTatMin = 25; // Benchmark standard de-isolation & handback
+      closingStatus = 'na';
     }
   }
 
-  // Total TAT
-  const totalTatMin = (creationTatMin || 0) + (approvalTatMin || 0) + (workTatMin || 0) + (closingTatMin || 0);
+  // Total TAT (only sum when at least one phase is measured)
+  const isMeasured = Boolean(hasMeasuredCreation || hasMeasuredApproval || hasMeasuredClosing || workTatMin !== undefined);
+  const totalTatMin = isMeasured
+    ? (creationTatMin || 0) + (approvalTatMin || 0) + (workTatMin || 0) + (closingTatMin || 0)
+    : undefined;
 
   // Benchmark evaluations & Bottleneck Detection
   const targetWorkMin = validFromDate && validToDate
@@ -1496,7 +1696,7 @@ export function calculatePermitTat(p: PermitInfoRecord): PermitTatBreakdown {
   let bottleneckReason: string | undefined = undefined;
 
   steps.forEach(step => {
-    if (step.tatMin && step.targetMin > 0) {
+    if (step.tatMin !== undefined && step.targetMin > 0) {
       const overrun = step.tatMin - step.targetMin;
       if (overrun > maxOverrun) {
         maxOverrun = overrun;
@@ -1523,7 +1723,14 @@ export function calculatePermitTat(p: PermitInfoRecord): PermitTatBreakdown {
     steps,
     bottleneckStepName,
     bottleneckReason,
-    overallPerformance
+    overallPerformance,
+    hasMeasuredCreation,
+    hasMeasuredApproval,
+    hasMeasuredClosing,
+    isMeasured,
+    isLivePending: pendingInfo.isPending,
+    pendingStageLabel: pendingInfo.stageLabel,
+    pendingAgeMin: pendingInfo.waitMin,
   };
 }
 
@@ -1640,19 +1847,25 @@ export function convertSapToReportRecords(
     return [];
   }
 
+  const permitByNo = new Map<string, PermitInfoRecord>();
+  (sapPermits || []).forEach((p) => {
+    if (p.Permit_No) permitByNo.set(p.Permit_No.trim().toUpperCase(), p);
+  });
+
+  const normalizeDepartment = (rawDept?: string, fallback = 'Mechanical Maintenance'): string => {
+    const val = (rawDept || '').trim();
+    if (!val) return fallback;
+    if (val.includes('ELEC')) return 'Electrical Engineering';
+    if (val.includes('CIVIL')) return 'Civil & Structural';
+    if (val.includes('INSP')) return 'Static Equipment & Inspection';
+    if (val.includes('PIPE')) return 'Piping & Line Breaking';
+    if (val.includes('UTIL')) return 'Utilities & Power';
+    if (val.includes('INST')) return 'Instrumentation & Control';
+    return val;
+  };
+
   const liveConverted: ReportRecord[] = (sapPermits || []).map((p, idx) => {
-    const rawDept = p.ExecDept || p.Arbpl || 'Mechanical Maintenance';
-    const cleanDept = rawDept.includes('ELEC')
-      ? 'Electrical Engineering'
-      : rawDept.includes('CIVIL')
-      ? 'Civil & Structural'
-      : rawDept.includes('INSP')
-      ? 'Static Equipment & Inspection'
-      : rawDept.includes('PIPE')
-      ? 'Piping & Line Breaking'
-      : rawDept.includes('UTIL')
-      ? 'Utilities & Power'
-      : rawDept;
+    const cleanDept = normalizeDepartment(p.ExecDept || p.Arbpl);
 
     const normalizedPrimary = normalizePermitType((p.PermitType || 'COLD').trim().toUpperCase());
 
@@ -1716,6 +1929,13 @@ export function convertSapToReportRecords(
       permitNo: p.Permit_No,
       status: p.Status,
       location: p.AreaLoc,
+      validFrom: p.ValidFromD || undefined,
+      validTo: p.ValidToD || undefined,
+      validToTime: p.ValidToT || undefined,
+      isHighRisk: isHighRiskPermitType(normalizedPrimary, rawAdditional),
+      isOverdue: isPermitOverdue(p),
+      gasRequired: p.GasTestRequired === 'X' || p.GasTestRequired === 'Y',
+      lotoRequired: p.IsolationRequired === 'X' || p.IsolationRequired === 'Y',
       additionalTypes: rawAdditional.length > 0 ? rawAdditional : undefined,
       rawPermit: p,
       werks: p.Werks || '',
@@ -1769,7 +1989,7 @@ export function convertSapToReportRecords(
       isolationConverted.push({
         id: 2000 + idx,
         date: p.ValidFromD || p.Erdat || todayISO(),
-        department: p.ExecDept || 'Electrical Engineering',
+        department: normalizeDepartment(p.ExecDept || p.Arbpl, 'Electrical Engineering'),
         category: 'isolation',
         type: isolType,
         permitNo: p.IsolationNo || p.LotoCertNo,
@@ -1801,9 +2021,10 @@ export function convertSapToReportRecords(
     }
   });
 
-  // 2. Direct isolations collection from SAP
+  // 2. Direct isolations collection from SAP (enriched with linked permit metadata when available)
   (sapIsolations || []).forEach((iso, idx) => {
     if (iso.IsolationNo && !isolationConverted.some((c) => c.permitNo === iso.IsolationNo)) {
+      const linkedPermit = iso.PermitNo ? permitByNo.get(iso.PermitNo.trim().toUpperCase()) : undefined;
       const firstItemType = iso._Item?.[0]?.IsolType || 'MECHANICAL';
       const type = firstItemType.includes('ELEC')
         ? 'ELECTRICAL'
@@ -1813,19 +2034,29 @@ export function convertSapToReportRecords(
         ? 'INSTRUMENT'
         : 'MECHANICAL';
 
+      const fallbackIsoDept =
+        type === 'ELECTRICAL'
+          ? 'Electrical Engineering'
+          : type === 'BLIND_FLANGE'
+          ? 'Piping & Line Breaking'
+          : type === 'INSTRUMENT'
+          ? 'Instrumentation & Control'
+          : 'Mechanical Maintenance';
+
       const isoTat = calculateIsolationTat(iso);
 
       isolationConverted.push({
         id: 3000 + idx,
-        date: iso.RequestedDate || todayISO(),
-        department: 'Electrical Engineering',
+        date: iso.RequestedDate || linkedPermit?.ValidFromD || linkedPermit?.Erdat || todayISO(),
+        department: linkedPermit ? normalizeDepartment(linkedPermit.ExecDept || linkedPermit.Arbpl, fallbackIsoDept) : fallbackIsoDept,
         category: 'isolation',
         type,
         permitNo: iso.IsolationNo,
         status: iso.Status || 'CRTD',
-        location: iso._Item?.[0]?.IsolationPoint || 'Dahej Complex',
-        werks: (iso as any).Plant || (iso as any).Werks || '',
-        tplnr: (iso as any).FunctionalLoc || (iso as any).Tplnr || '',
+        location: iso._Item?.[0]?.IsolationPoint || linkedPermit?.AreaLoc || '',
+        werks: (iso as any).Plant || (iso as any).Werks || linkedPermit?.Werks || '',
+        tplnr: (iso as any).FunctionalLoc || (iso as any).Tplnr || linkedPermit?.Tplnr || '',
+        rawPermit: linkedPermit,
         tat: isoTat,
         creationTat: isoTat.creationTat,
         approvalTat: isoTat.approvalTat,
@@ -1843,4 +2074,400 @@ export function convertSapToReportRecords(
 
   const combined = [...liveConverted, ...isolationConverted];
   return combined.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+}
+
+export interface AssetHotspot {
+  assetKey: string;
+  label: string;
+  sublabel: string;
+  totalCount: number;
+  highRiskCount: number;
+  breakdownCount: number;
+}
+
+/**
+ * Identifies top Functional Locations / Equipment Tags generating permits so engineering leads can target chronic hotspots.
+ */
+export function computeAssetHotspots(records: ReportRecord[], limit = 5): AssetHotspot[] {
+  const map = new Map<string, AssetHotspot>();
+  records
+    .filter((r) => r.category === 'permit')
+    .forEach((r) => {
+      const tplnr = (r.tplnr || r.rawPermit?.Tplnr || '').trim();
+      const equnr = (r.equnr || r.rawPermit?.Equnr || '').trim();
+      const loc = (r.location || '').trim();
+      const key = tplnr || equnr || loc;
+      if (!key) return;
+
+      const existing = map.get(key) || {
+        assetKey: key,
+        label: tplnr || equnr || loc,
+        sublabel: equnr && tplnr ? `Equip: ${equnr}` : loc && key !== loc ? loc : r.department,
+        totalCount: 0,
+        highRiskCount: 0,
+        breakdownCount: 0,
+      };
+      existing.totalCount += 1;
+      if (r.isHighRisk) existing.highRiskCount += 1;
+      const auart = (r.auart || '').toUpperCase();
+      const qmart = (r.qmart || '').toUpperCase();
+      if (auart === 'PM02' || qmart === 'M2') existing.breakdownCount += 1;
+      map.set(key, existing);
+    });
+
+  return [...map.values()]
+    .sort((a, b) => b.totalCount - a.totalCount || b.breakdownCount - a.breakdownCount)
+    .slice(0, limit);
+}
+
+export interface MaintenanceMixSummary {
+  totalPermits: number;
+  preventiveCount: number;
+  correctiveCount: number;
+  shutdownCount: number;
+  notificationCount: number;
+  blankOrRoutineCount: number;
+}
+
+/**
+ * Classifies SAP PM Maintenance Order & Notification origin across permit volume for management reporting.
+ */
+export function computeMaintenanceMix(records: ReportRecord[]): MaintenanceMixSummary {
+  const permits = records.filter((r) => r.category === 'permit');
+  let preventiveCount = 0;
+  let correctiveCount = 0;
+  let shutdownCount = 0;
+  let notificationCount = 0;
+  let blankOrRoutineCount = 0;
+
+  permits.forEach((r) => {
+    const auart = (r.auart || '').trim().toUpperCase();
+    const qmart = (r.qmart || '').trim().toUpperCase();
+    if (auart === 'PM01') preventiveCount++;
+    else if (auart === 'PM03') shutdownCount++;
+    else if (auart === 'PM02' || qmart === 'M2') correctiveCount++;
+    else if (qmart) notificationCount++;
+    else if (auart) preventiveCount++;
+    else blankOrRoutineCount++;
+  });
+
+  return {
+    totalPermits: permits.length,
+    preventiveCount,
+    correctiveCount,
+    shutdownCount,
+    notificationCount,
+    blankOrRoutineCount,
+  };
+}
+
+const USER_PLACEHOLDERS = new Set(['', 'SAP', 'ISSUER', 'PENDING', '—', '-', 'N/A', 'UNKNOWN', 'NONE']);
+
+/**
+ * Extracts a normalized uppercase SAP User ID and readable display label from SAP actor strings
+ * such as "VERTIF-V" or "Verti VERTIF-V (VERTIF-V)".
+ */
+export function normalizeUserActorKey(raw?: string | null): { userId: string; displayLabel: string } | null {
+  const clean = (raw || '').trim();
+  if (!clean || USER_PLACEHOLDERS.has(clean.toUpperCase())) return null;
+
+  const parenMatch = clean.match(/^(.*?)\(([^()]+)\)\s*$/);
+  if (parenMatch) {
+    const innerId = parenMatch[2].trim().toUpperCase();
+    if (innerId && !USER_PLACEHOLDERS.has(innerId)) {
+      return { userId: innerId, displayLabel: clean };
+    }
+  }
+
+  return { userId: clean.toUpperCase(), displayLabel: clean };
+}
+
+export interface UserPermitCreatorStats {
+  userId: string;
+  displayName: string;
+  totalCreated: number;
+  sharePct: number;
+  highRiskCount: number;
+  coldWorkCount: number;
+  activeCount: number;
+  pendingCount: number;
+  closedCount: number;
+  rejectedCount: number;
+  rejectionRatePct: number;
+  overdueCount: number;
+  lotoRequiredCount: number;
+  lotoCompliantCount: number;
+  gasRequiredCount: number;
+  gasCompliantCount: number;
+  compliancePct: number | null;
+  measuredApprovalCount: number;
+  avgApprovalTatMin: number | null;
+  measuredTotalCount: number;
+  avgTotalTatMin: number | null;
+  lastCreatedDate: string | null;
+  topCategory: string | null;
+  records: ReportRecord[];
+}
+
+/**
+ * Aggregates per-user permit creation volume and performance metrics strictly from live permit records.
+ */
+export function computeUserCreatorPerformance(records: ReportRecord[]): UserPermitCreatorStats[] {
+  const permitRows = records.filter((r) => r.category === 'permit');
+  const totalPermits = permitRows.length;
+
+  interface Bucket {
+    userId: string;
+    displayName: string;
+    highRiskCount: number;
+    coldWorkCount: number;
+    activeCount: number;
+    pendingCount: number;
+    closedCount: number;
+    rejectedCount: number;
+    overdueCount: number;
+    lotoRequiredCount: number;
+    lotoCompliantCount: number;
+    gasRequiredCount: number;
+    gasCompliantCount: number;
+    approvalTatSum: number;
+    measuredApprovalCount: number;
+    totalTatSum: number;
+    measuredTotalCount: number;
+    lastCreatedDate: string | null;
+    categoryCounts: Record<string, number>;
+    records: ReportRecord[];
+  }
+
+  const map = new Map<string, Bucket>();
+
+  for (const r of permitRows) {
+    const rawErnam = normalizeUserActorKey(r.rawPermit?.Ernam);
+    const rawIssuer = normalizeUserActorKey(r.rawPermit?.PermitIssuer);
+    const actor = rawErnam || rawIssuer || { userId: 'UNASSIGNED', displayLabel: 'Unassigned / Legacy' };
+
+    // Prefer formatted display name from PermitIssuer when its ID matches Ernam
+    const preferredDisplay =
+      rawErnam && rawIssuer && rawIssuer.userId === rawErnam.userId && rawIssuer.displayLabel.length > rawErnam.displayLabel.length
+        ? rawIssuer.displayLabel
+        : actor.displayLabel;
+
+    let bucket = map.get(actor.userId);
+    if (!bucket) {
+      bucket = {
+        userId: actor.userId,
+        displayName: preferredDisplay,
+        highRiskCount: 0,
+        coldWorkCount: 0,
+        activeCount: 0,
+        pendingCount: 0,
+        closedCount: 0,
+        rejectedCount: 0,
+        overdueCount: 0,
+        lotoRequiredCount: 0,
+        lotoCompliantCount: 0,
+        gasRequiredCount: 0,
+        gasCompliantCount: 0,
+        approvalTatSum: 0,
+        measuredApprovalCount: 0,
+        totalTatSum: 0,
+        measuredTotalCount: 0,
+        lastCreatedDate: null,
+        categoryCounts: {},
+        records: [],
+      };
+      map.set(actor.userId, bucket);
+    } else if (preferredDisplay.length > bucket.displayName.length) {
+      bucket.displayName = preferredDisplay;
+    }
+
+    bucket.records.push(r);
+    if (r.isHighRisk) bucket.highRiskCount += 1;
+    if (normalizePermitType(r.type) === 'COLD') bucket.coldWorkCount += 1;
+
+    const statusGroup = formatPermitStatusLabel(r.status).group;
+    if (statusGroup === 'ACTIVE') bucket.activeCount += 1;
+    else if (statusGroup === 'CLOSED') bucket.closedCount += 1;
+    else if (statusGroup === 'REJECTED') bucket.rejectedCount += 1;
+    else bucket.pendingCount += 1;
+
+    if (r.isOverdue) bucket.overdueCount += 1;
+
+    if (r.lotoRequired) {
+      bucket.lotoRequiredCount += 1;
+      if (Boolean(r.rawPermit?.IsolationNo || r.rawPermit?.LotoCertNo)) {
+        bucket.lotoCompliantCount += 1;
+      }
+    }
+    if (r.gasRequired) {
+      bucket.gasRequiredCount += 1;
+      if (statusGroup === 'ACTIVE' || statusGroup === 'CLOSED' || statusGroup === 'CLOSURE') {
+        bucket.gasCompliantCount += 1;
+      }
+    }
+
+    if (r.tat?.hasMeasuredApproval && typeof r.tat.approvalTatMin === 'number' && r.tat.approvalTatMin >= 0) {
+      bucket.approvalTatSum += r.tat.approvalTatMin;
+      bucket.measuredApprovalCount += 1;
+    }
+    if (r.tat?.isMeasured && typeof r.tat.totalTatMin === 'number' && r.tat.totalTatMin >= 0) {
+      bucket.totalTatSum += r.tat.totalTatMin;
+      bucket.measuredTotalCount += 1;
+    }
+
+    const createdDt = (r.rawPermit?.Erdat || r.date || '').trim();
+    if (createdDt && (!bucket.lastCreatedDate || createdDt > bucket.lastCreatedDate)) {
+      bucket.lastCreatedDate = createdDt;
+    }
+
+    const catKey = normalizePermitType(r.type);
+    bucket.categoryCounts[catKey] = (bucket.categoryCounts[catKey] || 0) + 1;
+  }
+
+  return Array.from(map.values())
+    .map((b): UserPermitCreatorStats => {
+      const created = b.records.length;
+      const totalReqChecks = b.lotoRequiredCount + b.gasRequiredCount;
+      const totalCompliantChecks = b.lotoCompliantCount + b.gasCompliantCount;
+      const topEntry = Object.entries(b.categoryCounts).sort((a, z) => z[1] - a[1])[0];
+
+      return {
+        userId: b.userId,
+        displayName: b.displayName,
+        totalCreated: created,
+        sharePct: totalPermits > 0 ? Math.round((created / totalPermits) * 100) : 0,
+        highRiskCount: b.highRiskCount,
+        coldWorkCount: b.coldWorkCount,
+        activeCount: b.activeCount,
+        pendingCount: b.pendingCount,
+        closedCount: b.closedCount,
+        rejectedCount: b.rejectedCount,
+        rejectionRatePct: created > 0 ? Math.round((b.rejectedCount / created) * 100) : 0,
+        overdueCount: b.overdueCount,
+        lotoRequiredCount: b.lotoRequiredCount,
+        lotoCompliantCount: b.lotoCompliantCount,
+        gasRequiredCount: b.gasRequiredCount,
+        gasCompliantCount: b.gasCompliantCount,
+        compliancePct: totalReqChecks > 0 ? Math.round((totalCompliantChecks / totalReqChecks) * 100) : null,
+        measuredApprovalCount: b.measuredApprovalCount,
+        avgApprovalTatMin: b.measuredApprovalCount > 0 ? Math.round(b.approvalTatSum / b.measuredApprovalCount) : null,
+        measuredTotalCount: b.measuredTotalCount,
+        avgTotalTatMin: b.measuredTotalCount > 0 ? Math.round(b.totalTatSum / b.measuredTotalCount) : null,
+        lastCreatedDate: b.lastCreatedDate,
+        topCategory: topEntry ? topEntry[0] : null,
+        records: b.records,
+      };
+    })
+    .sort((a, b) => b.totalCreated - a.totalCreated || b.highRiskCount - a.highRiskCount || a.userId.localeCompare(b.userId));
+}
+
+export interface UserSignerPerformanceStats {
+  userId: string;
+  displayName: string;
+  totalActions: number;
+  verifiedCount: number;
+  approvedCount: number;
+  issuedCount: number;
+  highRiskHandledCount: number;
+  measuredResponseCount: number;
+  avgResponseMin: number | null;
+  records: ReportRecord[];
+}
+
+/**
+ * Aggregates verification, approval, and issuance activity by SAP User ID from header sign-off timestamps.
+ */
+export function computeUserSignerPerformance(records: ReportRecord[]): UserSignerPerformanceStats[] {
+  const permitRows = records.filter((r) => r.category === 'permit' && r.rawPermit);
+
+  interface SignerBucket {
+    userId: string;
+    displayName: string;
+    totalActions: number;
+    verifiedCount: number;
+    approvedCount: number;
+    issuedCount: number;
+    highRiskPermits: Set<string>;
+    permitMap: Map<string, ReportRecord>;
+    responseMinSum: number;
+    measuredResponseCount: number;
+  }
+
+  const map = new Map<string, SignerBucket>();
+
+  const ensureBucket = (actor: { userId: string; displayLabel: string }): SignerBucket => {
+    let bucket = map.get(actor.userId);
+    if (!bucket) {
+      bucket = {
+        userId: actor.userId,
+        displayName: actor.displayLabel,
+        totalActions: 0,
+        verifiedCount: 0,
+        approvedCount: 0,
+        issuedCount: 0,
+        highRiskPermits: new Set(),
+        permitMap: new Map(),
+        responseMinSum: 0,
+        measuredResponseCount: 0,
+      };
+      map.set(actor.userId, bucket);
+    } else if (actor.displayLabel.length > bucket.displayName.length) {
+      bucket.displayName = actor.displayLabel;
+    }
+    return bucket;
+  };
+
+  for (const r of permitRows) {
+    const p = r.rawPermit!;
+    const baseStart = parseSapDateTime(p.Erdat, p.Erzet);
+    const verifiedAt = parseSapDateTime(p.VerifiedDate, p.VerifiedTime);
+    const approvedAt = parseSapDateTime(p.ApprovedDate, p.ApprovedTime);
+    const issuedAt = parseSapDateTime(p.IssuedDate, p.IssuedTime);
+
+    const recordAction = (
+      rawUser: string | undefined,
+      role: 'verified' | 'approved' | 'issued',
+      fromDt: Date | null,
+      atDt: Date | null
+    ) => {
+      const actor = normalizeUserActorKey(rawUser);
+      if (!actor) return;
+      const bucket = ensureBucket(actor);
+      bucket.totalActions += 1;
+      if (role === 'verified') bucket.verifiedCount += 1;
+      else if (role === 'approved') bucket.approvedCount += 1;
+      else bucket.issuedCount += 1;
+
+      bucket.permitMap.set(r.permitNo, r);
+      if (r.isHighRisk) bucket.highRiskPermits.add(r.permitNo);
+
+      if (fromDt && atDt) {
+        const diffMin = Math.round((atDt.getTime() - fromDt.getTime()) / 60000);
+        if (diffMin >= 0 && diffMin <= 30 * 24 * 60) {
+          bucket.responseMinSum += diffMin;
+          bucket.measuredResponseCount += 1;
+        }
+      }
+    };
+
+    recordAction(p.VerifiedBy, 'verified', baseStart, verifiedAt);
+    recordAction(p.ApprovedBy, 'approved', verifiedAt || baseStart, approvedAt);
+    recordAction(p.IssuedBy, 'issued', approvedAt || baseStart, issuedAt);
+  }
+
+  return Array.from(map.values())
+    .map((b): UserSignerPerformanceStats => ({
+      userId: b.userId,
+      displayName: b.displayName,
+      totalActions: b.totalActions,
+      verifiedCount: b.verifiedCount,
+      approvedCount: b.approvedCount,
+      issuedCount: b.issuedCount,
+      highRiskHandledCount: b.highRiskPermits.size,
+      measuredResponseCount: b.measuredResponseCount,
+      avgResponseMin:
+        b.measuredResponseCount > 0 ? Math.round(b.responseMinSum / b.measuredResponseCount) : null,
+      records: Array.from(b.permitMap.values()),
+    }))
+    .sort((a, b) => b.totalActions - a.totalActions || a.userId.localeCompare(b.userId));
 }

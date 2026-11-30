@@ -4,6 +4,7 @@ import type { ModuleDefinition, SapUser } from '../../core/auth/sapAuthContext';
 import { sitePermitApi } from '../../core/api/modules/sitePermit.api';
 import { isolationApi } from '../../core/api/modules/isolation.api';
 import { toast } from '../../shared/context/ToastContext';
+import { PLANT_OPTIONS, getDefaultPlantFilter, formatPlantLabel } from '../../core/ptw/plants';
 
 import {
   todayISO,
@@ -13,8 +14,11 @@ import {
   exportToCSV,
   convertSapToReportRecords,
   formatDurationMinutes,
+  formatPermitStatusLabel,
   getPermitTypeMeta,
   getIsolationTypeMeta,
+  computeAssetHotspots,
+  computeMaintenanceMix,
   type Category,
   type Preset,
   type ReportRecord,
@@ -24,6 +28,7 @@ import { PermitTypeCode } from './reports/PermitTypeCode';
 import { IsolationType } from './reports/IsolationType';
 import { ReportAnalytics } from './reports/ReportAnalytics';
 import { PermitTatAnalytics } from './reports/PermitTatAnalytics';
+import { UserPerformanceReport } from './reports/UserPerformanceReport';
 import { PermitTypeIcon } from '../../shared/components/PermitTypeIcon';
 
 export interface ReportModuleProps {
@@ -34,10 +39,7 @@ export interface ReportModuleProps {
 }
 
 const PLANTS = [
-  { id: '1002', name: '1002 - Dahej Central Complex', location: 'Dahej, Gujarat' },
-  { id: '1001', name: '1001 - Fluoropolymer Unit', location: 'Dahej Plant 1' },
-  { id: '1003', name: '1003 - Chlor-Alkali Block', location: 'Dahej Plant 3' },
-  { id: '1004', name: '1004 - Central Utilities & Power', location: 'Dahej Utilities' },
+  ...PLANT_OPTIONS.map((p) => ({ id: p.code, name: p.label, location: p.location })),
   { id: 'ALL', name: 'ALL - All Operating Plants', location: 'All Sites' },
 ];
 
@@ -90,13 +92,27 @@ const REPORT_PERMIT_SELECT_FIELDS = [
   'ValidToT',
   'Erdat',
   'Erzet',
+  'VerifiedBy',
+  'VerifiedDate',
+  'VerifiedTime',
+  'ApprovedBy',
+  'ApprovedDate',
+  'ApprovedTime',
+  'IssuedBy',
+  'IssuedDate',
+  'IssuedTime',
+  'Aedat',
+  'Aezet',
+  'LastChangedAt',
   'WorkCompleted',
   'ClosedByAcceptor',
   'ClosedByAreaOpp',
+  'GasTestRequired',
   'IsolationRequired',
   'IsolationNo',
   'LotoCertNo',
   'Aenam',
+  'Ernam',
   'PermitIssuer',
 ];
 
@@ -118,7 +134,7 @@ function getCachedReportData(plantId?: string, dateFrom?: string, dateTo?: strin
   // 2. SessionStorage check (persists across module navigations and page reloads)
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
-      const raw = window.sessionStorage.getItem(`ptw_report_cache_${key}`);
+      const raw = window.sessionStorage.getItem(`ptw_report_cache_v2_${key}`);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.records) && Date.now() - parsed.timestamp < REPORT_CACHE_TTL_MS) {
@@ -139,7 +155,7 @@ function setCachedReportData(plantId: string | undefined, dateFrom: string | und
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       window.sessionStorage.setItem(
-        `ptw_report_cache_${key}`,
+        `ptw_report_cache_v2_${key}`,
         JSON.stringify({ records, timestamp })
       );
     }
@@ -156,7 +172,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   const today = todayISO();
 
   // Selected Plant & Live Sync
-  const [selectedPlant, setSelectedPlant] = useState<string>(user?.plant || '1002');
+  const [selectedPlant, setSelectedPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(new Date());
 
@@ -176,20 +192,24 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
 
   // Master records (strictly live data from SAP or persistent cache for plant + date window)
   const [records, setRecords] = useState<ReportRecord[]>(() => {
-    const cached = getCachedReportData(user?.plant || '1002', initialMonthRange.from, initialMonthRange.to);
+    const cached = getCachedReportData(getDefaultPlantFilter(user?.plant), initialMonthRange.from, initialMonthRange.to);
     return cached ? cached.records : [];
   });
 
   // Active Tab
-  const [activeTab, setActiveTab] = useState<'overall' | Category | 'analytics' | 'tat'>('overall');
+  const [activeTab, setActiveTab] = useState<'overall' | Category | 'analytics' | 'tat' | 'users'>('overall');
 
-  // Overall Tab Records View: 'live' (last 3 months) vs 'archived' (> 3 months)
-  const [recordView, setRecordView] = useState<'live' | 'archived'>('live');
+  // Overall Tab Records View: 'all' (full date window), 'live' (last 3 months), or 'archived' (> 3 months)
+  const [recordView, setRecordView] = useState<'all' | 'live' | 'archived'>('all');
 
   // Overall Tab Search & Filters
   const [overallSearchQuery, setOverallSearchQuery] = useState('');
   const [overallCategoryFilter, setOverallCategoryFilter] = useState<'ALL' | 'permit' | 'isolation'>('ALL');
+  const [overallStatusFilter, setOverallStatusFilter] = useState<
+    'ALL' | 'ACTIVE' | 'OVERDUE' | 'PENDING' | 'CLOSURE' | 'REJECTED' | 'CLOSED'
+  >('ALL');
   const [overallDeptFilter, setOverallDeptFilter] = useState('ALL');
+  const [truncationInfo, setTruncationInfo] = useState<{ fetched: number; total?: number; cap: number } | null>(null);
   const [overallSortField, setOverallSortField] = useState<
     'date' | 'category' | 'permitNo' | 'type' | 'department' | 'werks' | 'tplnr' | 'auart' | 'creationTat' | 'approvalTat' | 'workTat' | 'closingTat' | 'totalTat'
   >('date');
@@ -197,8 +217,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(50);
 
-  // Date Synchronization Mode: When enabled, changing Date or Preset in either Permit or Isolation syncs both!
-  const [isDateSyncEnabled, setIsDateSyncEnabled] = useState(true);
+  // Permit & Isolation date filters stay synchronized automatically for consistent cross-tab comparisons.
+  const isDateSyncEnabled = true;
 
   // Filter States for Permit and Isolation Matrix Tables
   const [permitStart, setPermitStart] = useState(initialMonthRange.from);
@@ -297,32 +317,46 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     setIsRefreshing(true);
 
     try {
-      // Lean $select projection + backend Erdat date filter
-      // Cuts network payload by 95% for 500-1000+ permit systems!
+      const fetchTop = fFrom || fTo ? 500 : 1000;
       const [permitRes, isolationRes] = await Promise.all([
         sitePermitApi
           .list({
             plant: plantId === 'ALL' ? '' : plantId,
             search: '',
             skip: 0,
-            top: fFrom || fTo ? 300 : 1000,
+            top: fetchTop,
             signal: controller.signal,
             type: 'ALL',
             status: 'ALL',
             dateFrom: fFrom,
             dateTo: fTo,
             select: REPORT_PERMIT_SELECT_FIELDS,
-            expand: ['_WorkType']
+            expand: ['_WorkType'],
           })
           .catch((err) => {
             console.warn('[ReportModule] sitePermitApi.list failed:', err);
             return [];
           }),
-        isolationApi.list(undefined, controller.signal).catch((err) => {
-          console.warn('[ReportModule] isolationApi.list failed:', err);
-          return [];
-        }),
+        isolationApi
+          .list({
+            dateFrom: fFrom || undefined,
+            dateTo: fTo || undefined,
+            signal: controller.signal,
+            forceRefresh,
+          })
+          .catch((err) => {
+            console.warn('[ReportModule] isolationApi.list failed:', err);
+            return [];
+          }),
       ]);
+
+      const fetchedLen = Array.isArray(permitRes) ? permitRes.length : 0;
+      const serverTotal = (permitRes as any)?.totalCount;
+      if (fetchedLen >= fetchTop || (typeof serverTotal === 'number' && serverTotal > fetchedLen)) {
+        setTruncationInfo({ fetched: fetchedLen, total: serverTotal, cap: fetchTop });
+      } else {
+        setTruncationInfo(null);
+      }
 
       // Enrich with locally created permits cache for instant discovery of _WorkType and additional categories
       let enrichedPermits: any[] = [...(permitRes || [])];
@@ -358,7 +392,10 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         console.warn('[ReportModule] Could not load local permit cache:', cacheErr);
       }
 
-      const unified = convertSapToReportRecords(enrichedPermits, isolationRes || []);
+      const unifiedAll = convertSapToReportRecords(enrichedPermits, isolationRes || []);
+      const unified = plantId && plantId !== 'ALL'
+        ? unifiedAll.filter((r) => !r.werks || r.werks.trim().toUpperCase() === plantId.trim().toUpperCase())
+        : unifiedAll;
       const now = Date.now();
       setCachedReportData(plantId, fFrom, fTo, unified, now);
       setRecords(unified);
@@ -386,6 +423,21 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       abortControllerRef.current?.abort();
     };
   }, [selectedPlant]);
+
+  useEffect(() => {
+    if (!selectedRecordForDetail && !drillDownModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (selectedRecordForDetail) {
+          setSelectedRecordForDetail(null);
+        } else if (drillDownModal) {
+          setDrillDownModal(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedRecordForDetail, drillDownModal]);
 
   // Synchronized Date & Preset Handlers
   function handlePermitStartDateChange(val: string) {
@@ -532,7 +584,12 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     [allRecords, threeMonthsAgo]
   );
 
-  const baseRecordsForView = recordView === 'live' ? liveRecords : archivedRecords;
+  const baseRecordsForView =
+    recordView === 'all'
+      ? allRecords
+      : recordView === 'live'
+      ? liveRecords
+      : archivedRecords;
 
   // Filtered & Sorted Overall Display Records
   const displayRecords = useMemo(() => {
@@ -563,7 +620,16 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       filtered = filtered.filter((r) => r.category === overallCategoryFilter);
     }
 
-    // 3. Department Filter
+    // 3. Status Filter
+    if (overallStatusFilter !== 'ALL') {
+      if (overallStatusFilter === 'OVERDUE') {
+        filtered = filtered.filter((r) => Boolean(r.isOverdue));
+      } else {
+        filtered = filtered.filter((r) => formatPermitStatusLabel(r.status).group === overallStatusFilter);
+      }
+    }
+
+    // 4. Department Filter
     if (overallDeptFilter !== 'ALL') {
       filtered = filtered.filter((r) => r.department === overallDeptFilter);
     }
@@ -620,6 +686,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     baseRecordsForView,
     overallSearchQuery,
     overallCategoryFilter,
+    overallStatusFilter,
     overallDeptFilter,
     overallSortField,
     overallSortDirection,
@@ -670,6 +737,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
 
     setOverallSearchQuery('');
     setOverallCategoryFilter('ALL');
+    setOverallStatusFilter('ALL');
     setOverallDeptFilter('ALL');
     setCurrentPage(1);
 
@@ -684,6 +752,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       'Category',
       'Permit/Isolation No',
       'Type',
+      'Risk Class',
+      'Job Scope / Description',
       'Plant (Werks)',
       'Functional Location (Tplnr)',
       'MO Type (Auart)',
@@ -694,7 +764,11 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       'Notification Text (Qmtxt)',
       'Equipment Tag (Equnr)',
       'Department',
-      'Status',
+      'SAP Status',
+      'Lifecycle Stage',
+      'Overdue Flag',
+      'Valid From',
+      'Valid To',
       'Location',
       'Creation TAT',
       'Creation TAT (mins)',
@@ -709,36 +783,45 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       'Bottleneck Stage',
       'SLA Performance',
     ];
-    const rows = displayRecords.map((r) => [
-      `"${r.date}"`,
-      `"${r.category.toUpperCase()}"`,
-      `"${r.permitNo}"`,
-      `"${r.type}"`,
-      `"${r.werks || r.rawPermit?.Werks || ''}"`,
-      `"${r.tplnr || r.rawPermit?.Tplnr || ''}"`,
-      `"${r.auart || r.rawPermit?.Auart || ''}"`,
-      `"${r.aufnr || r.rawPermit?.Aufnr || ''}"`,
-      `"${(r.ktext || r.rawPermit?.Ktext || (r.rawPermit as any)?.KTEXT || '').replace(/"/g, '""')}"`,
-      `"${r.qmart || r.rawPermit?.Qmart || ''}"`,
-      `"${r.qmnum || r.rawPermit?.Qmnum || ''}"`,
-      `"${(r.qmtxt || r.rawPermit?.Qmtxt || '').replace(/"/g, '""')}"`,
-      `"${r.equnr || r.rawPermit?.Equnr || ''}"`,
-      `"${r.department}"`,
-      `"${r.status || 'ACTIVE'}"`,
-      `"${r.location || 'Dahej Complex'}"`,
-      `"${r.creationTat || '—'}"`,
-      r.creationTatMin ?? 0,
-      `"${r.approvalTat || '—'}"`,
-      r.approvalTatMin ?? 0,
-      `"${r.workTat || '—'}"`,
-      r.workTatMin ?? 0,
-      `"${r.closingTat || '—'}"`,
-      r.closingTatMin ?? 0,
-      `"${r.totalTat || '—'}"`,
-      r.totalTatMin ?? 0,
-      `"${r.tat?.bottleneckStepName || 'none'}"`,
-      `"${r.tat?.overallPerformance || 'optimal'}"`,
-    ]);
+    const rows = displayRecords.map((r) => {
+      const stInfo = formatPermitStatusLabel(r.status);
+      return [
+        `"${r.date}"`,
+        `"${r.category.toUpperCase()}"`,
+        `"${r.permitNo}"`,
+        `"${r.type}"`,
+        `"${r.isHighRisk ? 'HIGH_RISK' : 'COLD / STANDARD'}"`,
+        `"${(r.jobDesc || r.ktext || r.qmtxt || '').replace(/"/g, '""')}"`,
+        `"${r.werks || r.rawPermit?.Werks || ''}"`,
+        `"${r.tplnr || r.rawPermit?.Tplnr || ''}"`,
+        `"${r.auart || r.rawPermit?.Auart || ''}"`,
+        `"${r.aufnr || r.rawPermit?.Aufnr || ''}"`,
+        `"${(r.ktext || r.rawPermit?.Ktext || (r.rawPermit as any)?.KTEXT || '').replace(/"/g, '""')}"`,
+        `"${r.qmart || r.rawPermit?.Qmart || ''}"`,
+        `"${r.qmnum || r.rawPermit?.Qmnum || ''}"`,
+        `"${(r.qmtxt || r.rawPermit?.Qmtxt || '').replace(/"/g, '""')}"`,
+        `"${r.equnr || r.rawPermit?.Equnr || ''}"`,
+        `"${r.department}"`,
+        `"${stInfo.code}"`,
+        `"${stInfo.label}"`,
+        `"${r.isOverdue ? 'OVERDUE' : 'ON_TIME'}"`,
+        `"${r.validFrom || ''}"`,
+        `"${r.validTo || ''}"`,
+        `"${r.location || ''}"`,
+        `"${r.creationTat || '—'}"`,
+        r.creationTatMin ?? '',
+        `"${r.approvalTat || '—'}"`,
+        r.approvalTatMin ?? '',
+        `"${r.workTat || '—'}"`,
+        r.workTatMin ?? '',
+        `"${r.closingTat || '—'}"`,
+        r.closingTatMin ?? '',
+        `"${r.totalTat || '—'}"`,
+        r.totalTatMin ?? '',
+        `"${r.tat?.bottleneckStepName || 'none'}"`,
+        `"${r.tat?.isMeasured ? (r.tat?.overallPerformance || 'optimal') : 'unmeasured'}"`,
+      ];
+    });
     exportToCSV(`GFL-overall-${recordView}-filtered-records-with-TAT.csv`, headers, rows);
   }
 
@@ -761,63 +844,118 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
 
   const totalFilteredActivity = permitRecords.length + isolationRecords.length;
 
+  const executiveKpis = useMemo(() => {
+    const activeFloor = permitRecords.filter((r) => formatPermitStatusLabel(r.status).group === 'ACTIVE');
+    const overdueCount = permitRecords.filter((r) => Boolean(r.isOverdue)).length;
+    const highRiskCount = permitRecords.filter((r) => Boolean(r.isHighRisk)).length;
+    const highRiskPct = permitRecords.length > 0 ? Math.round((highRiskCount / permitRecords.length) * 100) : 0;
+
+    const pendingQueueCount = permitRecords.filter((r) => {
+      const g = formatPermitStatusLabel(r.status).group;
+      return g === 'PENDING' || g === 'CLOSURE';
+    }).length;
+    const approvalBacklogCount = permitRecords.filter((r) => formatPermitStatusLabel(r.status).group === 'PENDING').length;
+    const closureBacklogCount = permitRecords.filter((r) => formatPermitStatusLabel(r.status).group === 'CLOSURE').length;
+
+    const rejectedCount = permitRecords.filter((r) => formatPermitStatusLabel(r.status).group === 'REJECTED').length;
+    const measuredPermits = permitRecords.filter((r) => r.tat?.isMeasured);
+    const slaCompliantCount = measuredPermits.filter((r) => !r.tat?.bottleneckStepName || r.tat.bottleneckStepName === 'none').length;
+    const slaRate = measuredPermits.length > 0 ? Math.round((slaCompliantCount / measuredPermits.length) * 100) : null;
+
+    return {
+      activeFloorCount: activeFloor.length,
+      overdueCount,
+      highRiskCount,
+      highRiskPct,
+      pendingQueueCount,
+      approvalBacklogCount,
+      closureBacklogCount,
+      rejectedCount,
+      measuredCount: measuredPermits.length,
+      slaRate,
+    };
+  }, [permitRecords]);
+
+  const assetHotspots = useMemo(
+    () => computeAssetHotspots([...permitRecords, ...isolationRecords], 5),
+    [permitRecords, isolationRecords]
+  );
+
+  const maintenanceMix = useMemo(
+    () => computeMaintenanceMix(permitRecords),
+    [permitRecords]
+  );
+
   const summaryCards = [
     {
-      label: 'Permit records',
-      value: permitRecords.length,
-      caption: 'Matching active permit filters',
-      icon: 'P',
+      label: 'Total Permits & Isolations',
+      value: totalFilteredActivity,
+      caption: `${permitRecords.length} Permits · ${isolationRecords.length} Isolations (${activeDepartments.length} Depts)`,
+      icon: 'Σ',
       color: 'bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-md shadow-blue-500/25',
       cardStyle: 'border-t-4 border-t-blue-600 bg-gradient-to-br from-white via-white to-blue-50/70',
-      badge: `${((permitRecords.length / Math.max(allRecords.length, 1)) * 100).toFixed(0)}%`,
+      badge: `${executiveKpis.highRiskPct}% High-Risk`,
       badgeStyle: 'bg-blue-100/90 text-blue-800 border border-blue-200',
       valueStyle: 'text-blue-900',
     },
     {
-      label: 'Isolation records',
-      value: isolationRecords.length,
-      caption: 'Matching active isolation filters',
-      icon: 'I',
-      color: 'bg-gradient-to-br from-purple-600 to-violet-700 text-white shadow-md shadow-purple-500/25',
-      cardStyle: 'border-t-4 border-t-purple-600 bg-gradient-to-br from-white via-white to-purple-50/70',
-      badge: `${((isolationRecords.length / Math.max(allRecords.length, 1)) * 100).toFixed(0)}%`,
-      badgeStyle: 'bg-purple-100/90 text-purple-800 border border-purple-200',
-      valueStyle: 'text-purple-900',
+      label: 'Active / Overdue on Floor',
+      value: executiveKpis.activeFloorCount,
+      caption: executiveKpis.overdueCount > 0
+        ? `${executiveKpis.overdueCount} permit(s) past shift validity!`
+        : 'All active floor permits within validity window',
+      icon: '⚡',
+      color: executiveKpis.overdueCount > 0
+        ? 'bg-gradient-to-br from-rose-600 to-red-700 text-white shadow-md shadow-rose-500/25'
+        : 'bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-500/25',
+      cardStyle: executiveKpis.overdueCount > 0
+        ? 'border-t-4 border-t-rose-600 bg-gradient-to-br from-white via-white to-rose-50/60'
+        : 'border-t-4 border-t-emerald-600 bg-gradient-to-br from-white via-white to-emerald-50/70',
+      badge: executiveKpis.overdueCount > 0 ? `${executiveKpis.overdueCount} Overdue` : 'On Schedule',
+      badgeStyle: executiveKpis.overdueCount > 0
+        ? 'bg-rose-100 text-rose-800 border border-rose-200'
+        : 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+      valueStyle: executiveKpis.overdueCount > 0 ? 'text-rose-900' : 'text-emerald-950',
     },
     {
-      label: 'Active Departments',
-      value: activeDepartments.length,
-      caption: `Out of ${departments.length} total departments`,
-      icon: 'D',
+      label: 'Pending Action Backlog',
+      value: executiveKpis.pendingQueueCount,
+      caption: `${executiveKpis.approvalBacklogCount} Awaiting Sign-off · ${executiveKpis.closureBacklogCount} Closure Queue`,
+      icon: '⏳',
       color: 'bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-md shadow-amber-500/25',
       cardStyle: 'border-t-4 border-t-amber-500 bg-gradient-to-br from-white via-white to-amber-50/70',
-      badge: `${activeDepartments.length} Units`,
+      badge: executiveKpis.pendingQueueCount > 0 ? 'Action Needed' : 'Queue Clear',
       badgeStyle: 'bg-amber-100/90 text-amber-800 border border-amber-200',
       valueStyle: 'text-amber-950',
     },
     {
-      label: 'Total activity',
-      value: totalFilteredActivity,
-      caption: `Permits + isolations (Plant total: ${allRecords.length})`,
-      icon: 'Σ',
-      color: 'bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-500/25',
-      cardStyle: 'border-t-4 border-t-emerald-600 bg-gradient-to-br from-white via-white to-emerald-50/70',
-      badge: 'Filtered Sum',
-      badgeStyle: 'bg-emerald-100/90 text-emerald-800 border border-emerald-200',
-      valueStyle: 'text-emerald-950',
+      label: 'SLA Compliance & Rejections',
+      value: executiveKpis.slaRate !== null ? `${executiveKpis.slaRate}%` : '—',
+      caption: executiveKpis.measuredCount > 0
+        ? `Measured on ${executiveKpis.measuredCount}/${permitRecords.length} permits · ${executiveKpis.rejectedCount} Rejected`
+        : `No measured SLA timestamps · ${executiveKpis.rejectedCount} Rejected`,
+      icon: '✓',
+      color: 'bg-gradient-to-br from-purple-600 to-violet-700 text-white shadow-md shadow-purple-500/25',
+      cardStyle: 'border-t-4 border-t-purple-600 bg-gradient-to-br from-white via-white to-purple-50/70',
+      badge: `${executiveKpis.rejectedCount} Rejected`,
+      badgeStyle: executiveKpis.rejectedCount > 0
+        ? 'bg-rose-100 text-rose-800 border border-rose-200'
+        : 'bg-slate-100 text-slate-700 border border-slate-200',
+      valueStyle: 'text-purple-900',
     },
   ];
 
   const tabs = [
-    ['overall', 'Overall report', 'dashboard'],
+    ['overall', 'Executive Overview', 'dashboard'],
     ['permit', 'Permit type', 'description'],
     ['isolation', 'Isolation type', 'lock'],
     ['analytics', 'Charts & Analytics', 'query_stats'],
     ['tat', 'Turnaround Time (TAT)', 'timer'],
+    ['users', 'User Performance', 'group'],
   ] as const;
 
   return (
-    <main className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/20 to-indigo-50/30 px-3 py-4 sm:px-6 lg:px-8 text-slate-800">
+    <main className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50/20 to-indigo-50/30 px-3 py-4 sm:px-6 lg:px-8 2xl:px-10 text-slate-800">
       <style>{`
         @media print {
           body { background: white !important; font-size: 10pt !important; }
@@ -829,9 +967,48 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           .shadow-sm, .shadow-md, .shadow-2xs, .shadow-xs, .shadow-xl, .shadow-2xl { box-shadow: none !important; }
         }
       `}</style>
-      <div className="mx-auto max-w-[1750px] space-y-5">
+      <div className="w-full space-y-5">
+        {/* Executive Print Summary Header (Only rendered cleanly on Print / PDF export) */}
+        <section className="hidden print:block rounded-xl border border-slate-300 bg-white p-4 text-slate-900 mb-3">
+          <div className="flex items-start justify-between border-b border-slate-300 pb-2.5">
+            <div>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                Gujarat Fluorochemicals Limited · SAP EAM Permit-to-Work MIS
+              </p>
+              <h2 className="text-lg font-bold text-slate-900">
+                Operational Safety &amp; Turnaround Summary Report
+              </h2>
+            </div>
+            <div className="text-right text-[10px] font-mono text-slate-600">
+              <div>Printed: {new Date().toLocaleString('en-IN')}</div>
+              <div>Prepared By: {user?.fullName || user?.id || 'PTW Supervisor'}</div>
+            </div>
+          </div>
+          <div className="mt-2.5 grid grid-cols-4 gap-3 text-[11px]">
+            <div>
+              <span className="text-slate-500 block">Operating Plant</span>
+              <strong>{selectedPlant === 'ALL' ? 'ALL Operating Plants' : formatPlantLabel(selectedPlant)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">Date Window</span>
+              <strong>{dateFrom ? `${formatDate(dateFrom)} – ${dateTo ? formatDate(dateTo) : 'Today'}` : 'All Available Dates'}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">Permits / Isolations</span>
+              <strong>{permitRecords.length} Permits · {isolationRecords.length} Isolations</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">Floor / Overdue / SLA</span>
+              <strong>
+                {executiveKpis.activeFloorCount} Active · {executiveKpis.overdueCount} Overdue ·{' '}
+                {executiveKpis.slaRate !== null ? `${executiveKpis.slaRate}% SLA` : 'SLA Unmeasured'}
+              </strong>
+            </div>
+          </div>
+        </section>
+
         {/* Top Header Card */}
-        <header className="rounded-2xl border border-slate-200/90 bg-white/95 backdrop-blur-xs p-5 sm:p-6 shadow-md shadow-slate-200/50 border-t-4 border-t-[#006398]">
+        <header className="no-print rounded-2xl border border-slate-200/90 bg-white/95 backdrop-blur-xs p-5 sm:p-6 shadow-md shadow-slate-200/50 border-t-4 border-t-[#006398]">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             {/* Title & Plant Context */}
             <div className="space-y-1">
@@ -861,40 +1038,12 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
               </h1>
 
               <p className="max-w-3xl text-xs sm:text-sm leading-relaxed text-slate-500">
-                Comprehensive operational tracking for permits-to-work, hazardous energy isolations, and cross-departmental maintenance activities across Gujarat Fluorochemicals Limited.
+                Operational tracking for permits-to-work, energy isolations, turnaround SLAs, and departmental maintenance load across Gujarat Fluorochemicals Limited.
               </p>
             </div>
 
             {/* Plant Selector & Action Controls */}
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {/* Linked Date Ranges Sync Toggle */}
-              <button
-                type="button"
-                onClick={() => {
-                  const nextState = !isDateSyncEnabled;
-                  setIsDateSyncEnabled(nextState);
-                  if (nextState) {
-                    setIsolationStart(permitStart);
-                    setIsolationEnd(permitEnd);
-                    setIsolationPresets(permitPresets);
-                    toast.info('Permit and Isolation date ranges are now synchronized.');
-                  } else {
-                    toast.info('Date ranges unlinked for independent Permit/Isolation filtering.');
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer shadow-2xs ${
-                  isDateSyncEnabled
-                    ? 'border-blue-400 bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20 font-bold'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-                title="When enabled, changing date filters or presets updates both Permit & Isolation matrices in sync"
-              >
-                <span className="material-symbols-outlined text-[16px]">
-                  {isDateSyncEnabled ? 'link' : 'link_off'}
-                </span>
-                <span>{isDateSyncEnabled ? 'Sync Dates: ON' : 'Sync Dates: OFF'}</span>
-              </button>
-
               {/* Plant Switcher */}
               <div className="relative">
                 <select
@@ -1023,36 +1172,68 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           </div>
         </header>
 
+        {/* Truncation Warning Banner */}
+        {truncationInfo && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px] text-amber-600">warning</span>
+              <span>
+                <strong>Partial Window Loaded:</strong> Showing the latest{' '}
+                <strong className="font-mono">{truncationInfo.fetched}</strong> permit records
+                {truncationInfo.total ? ` out of ${truncationInfo.total} matching SAP records` : ` (fetch limit ${truncationInfo.cap})`}.
+                Narrow the date range for 100% exhaustive counts.
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* 4 Summary KPI Cards */}
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {summaryCards.map((card) => (
-            <div
-              key={card.label}
-              className={`rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-sm transition duration-200 hover:-translate-y-1 hover:shadow-md ${card.cardStyle}`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs sm:text-sm font-bold text-slate-600 uppercase tracking-wider">
-                  {card.label}
-                </span>
-                <span
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl text-sm font-black ${card.color}`}
+          {isRefreshing && records.length === 0
+            ? Array.from({ length: 4 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-sm animate-pulse space-y-3"
                 >
-                  {card.icon}
-                </span>
-              </div>
-
-              <div className="mt-3 flex items-baseline justify-between">
-                <div className={`text-3xl sm:text-4xl font-display font-black tracking-tight ${card.valueStyle}`}>
-                  {card.value}
+                  <div className="flex items-center justify-between">
+                    <div className="h-3.5 w-32 rounded bg-slate-200" />
+                    <div className="h-10 w-10 rounded-xl bg-slate-200" />
+                  </div>
+                  <div className="flex items-baseline justify-between pt-1">
+                    <div className="h-8 w-16 rounded bg-slate-200" />
+                    <div className="h-5 w-20 rounded bg-slate-100" />
+                  </div>
+                  <div className="h-3 w-44 rounded bg-slate-100" />
                 </div>
-                <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-md ${card.badgeStyle}`}>
-                  {card.badge}
-                </span>
-              </div>
+              ))
+            : summaryCards.map((card) => (
+                <div
+                  key={card.label}
+                  className={`rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-sm transition duration-200 hover:-translate-y-1 hover:shadow-md ${card.cardStyle}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs sm:text-sm font-bold text-slate-600 uppercase tracking-wider">
+                      {card.label}
+                    </span>
+                    <span
+                      className={`flex h-10 w-10 items-center justify-center rounded-xl text-sm font-black ${card.color}`}
+                    >
+                      {card.icon}
+                    </span>
+                  </div>
 
-              <p className="mt-1 text-xs text-slate-500 font-medium">{card.caption}</p>
-            </div>
-          ))}
+                  <div className="mt-3 flex items-baseline justify-between">
+                    <div className={`text-3xl sm:text-4xl font-display font-black tracking-tight ${card.valueStyle}`}>
+                      {card.value}
+                    </div>
+                    <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-md ${card.badgeStyle}`}>
+                      {card.badge}
+                    </span>
+                  </div>
+
+                  <p className="mt-1 text-xs text-slate-500 font-medium">{card.caption}</p>
+                </div>
+              ))}
         </section>
 
         {/* Navigation Tabs Bar */}
@@ -1092,9 +1273,128 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           ))}
         </nav>
 
-        {/* TAB 1: OVERALL REPORT */}
+        {/* TAB 1: EXECUTIVE OVERVIEW */}
         {activeTab === 'overall' && (
           <section className="space-y-6">
+            {/* Asset Hotspots & Maintenance Order Mix Card */}
+            {(assetHotspots.length > 0 || maintenanceMix.totalPermits > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Asset Hotspots (Functional Location concentration) */}
+                <div className="lg:col-span-7 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div>
+                      <h2 className="text-sm sm:text-base font-display font-bold text-slate-900 flex items-center gap-2">
+                        <span className="material-symbols-outlined text-[#006398] text-[20px]">factory</span>
+                        Top Asset &amp; Unit Hotspots
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Functional locations with highest permit &amp; isolation concentration in selected window
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-mono font-bold text-slate-700">
+                      Top {assetHotspots.length} Assets
+                    </span>
+                  </div>
+
+                  {assetHotspots.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-4 text-center">No functional locations mapped in this window.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {assetHotspots.map((spot) => {
+                        const maxCount = assetHotspots[0]?.totalCount || 1;
+                        const widthPct = Math.max(8, Math.round((spot.totalCount / maxCount) * 100));
+                        return (
+                          <div key={spot.assetKey} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOverallSearchQuery(spot.assetKey);
+                                  setCurrentPage(1);
+                                }}
+                                className="font-mono font-bold text-slate-800 hover:text-[#006398] truncate text-left cursor-pointer"
+                                title={`Filter register to ${spot.label}`}
+                              >
+                                {spot.label}
+                                {spot.sublabel && (
+                                  <span className="ml-1.5 font-sans font-normal text-slate-400">
+                                    · {spot.sublabel}
+                                  </span>
+                                )}
+                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
+                                {spot.highRiskCount > 0 && (
+                                  <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                                    {spot.highRiskCount} High-Risk
+                                  </span>
+                                )}
+                                {spot.breakdownCount > 0 && (
+                                  <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                                    {spot.breakdownCount} Breakdown
+                                  </span>
+                                )}
+                                <span className="font-extrabold text-slate-900 min-w-[28px] text-right">
+                                  {spot.totalCount}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-[#006398] to-sky-500 transition-all"
+                                style={{ width: `${widthPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* SAP Maintenance Order Mix */}
+                <div className="lg:col-span-5 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm flex flex-col justify-between space-y-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div>
+                      <h2 className="text-sm sm:text-base font-display font-bold text-slate-900 flex items-center gap-2">
+                        <span className="material-symbols-outlined text-indigo-600 text-[20px]">build_circle</span>
+                        Maintenance Work Mix
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Breakdown vs preventive / shutdown work across {maintenanceMix.totalPermits} permits
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Corrective / Breakdown</span>
+                      <div className="mt-1 text-xl font-black font-mono text-amber-950">{maintenanceMix.correctiveCount}</div>
+                      <span className="text-[10px] text-amber-700 font-mono">PM02 Orders</span>
+                    </div>
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-800">Preventive (PM)</span>
+                      <div className="mt-1 text-xl font-black font-mono text-blue-950">{maintenanceMix.preventiveCount}</div>
+                      <span className="text-[10px] text-blue-700 font-mono">PM01 Orders</span>
+                    </div>
+                    <div className="rounded-xl border border-purple-200 bg-purple-50/70 p-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-purple-800">Shutdown / Notification</span>
+                      <div className="mt-1 text-xl font-black font-mono text-purple-950">
+                        {maintenanceMix.shutdownCount + maintenanceMix.notificationCount}
+                      </div>
+                      <span className="text-[10px] text-purple-700 font-mono">
+                        {maintenanceMix.shutdownCount} Turnaround · {maintenanceMix.notificationCount} Notif
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Routine / Unlinked</span>
+                      <div className="mt-1 text-xl font-black font-mono text-slate-900">{maintenanceMix.blankOrRoutineCount}</div>
+                      <span className="text-[10px] text-slate-500 font-mono">Direct Permit</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Overall Activity Master Table Card */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-sm space-y-4">
               {/* Header & Controls Strip */}
@@ -1102,11 +1402,13 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                 <div>
                   <h2 className="text-lg sm:text-xl font-display font-bold text-slate-900 flex items-center gap-2">
                     <span className="material-symbols-outlined text-[#006398] text-[22px]">list_alt</span>
-                    Overall Activity
+                    Overall Activity Register
                   </h2>
                   <p className="mt-0.5 text-xs sm:text-sm text-slate-500">
-                    {recordView === 'live'
-                      ? 'Live permit and isolation records from the last 3 months, ordered by date.'
+                    {recordView === 'all'
+                      ? 'All matching permit and isolation records across the selected date range, newest first.'
+                      : recordView === 'live'
+                      ? 'Recent permit and isolation records from the last 3 months, ordered by date.'
                       : 'Archived permit and isolation records older than 3 months, ordered by date.'}
                   </p>
                 </div>
@@ -1118,28 +1420,43 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                       type="button"
                       onClick={handleExportOverallCSV}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 transition shadow-2xs cursor-pointer"
-                      title="Download displayed records as CSV"
+                      title="Download displayed records with full SAP & TAT fields as CSV"
                     >
                       <span className="material-symbols-outlined text-[16px]">download</span>
                       <span>Export CSV</span>
                     </button>
                   )}
 
-                  {/* Live vs Archived Record Switcher */}
+                  {/* All Matching vs Live vs Archived Record Switcher */}
                   <div className="flex w-fit rounded-xl border border-slate-200 bg-slate-50 p-1 shadow-2xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecordView('all');
+                        setCurrentPage(1);
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        recordView === 'all'
+                          ? 'bg-[#006398] text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                      }`}
+                    >
+                      All Matching ({allRecords.length})
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {
                         setRecordView('live');
                         setCurrentPage(1);
                       }}
-                      className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                         recordView === 'live'
                           ? 'bg-blue-600 text-white shadow-2xs'
                           : 'text-slate-600 hover:bg-white hover:text-slate-900'
                       }`}
                     >
-                      Live Records ({liveRecords.length})
+                      Recent &lt;3M ({liveRecords.length})
                     </button>
 
                     <button
@@ -1148,18 +1465,18 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                         setRecordView('archived');
                         setCurrentPage(1);
                       }}
-                      className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                         recordView === 'archived'
                           ? 'bg-slate-800 text-white shadow-2xs'
                           : 'text-slate-600 hover:bg-white hover:text-slate-900'
                       }`}
                     >
-                      Archived Records ({archivedRecords.length})
+                      Older &gt;3M ({archivedRecords.length})
                     </button>
                   </div>
 
                   <span className="w-fit rounded-full bg-blue-100 px-3 py-1 text-xs font-mono font-bold text-blue-700 border border-blue-200">
-                    {displayRecords.length} records
+                    {displayRecords.length} shown
                   </span>
                 </div>
               </div>
@@ -1217,6 +1534,27 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                   ))}
                 </div>
 
+                {/* Status Filter Dropdown */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-mono font-medium text-slate-500 hidden sm:inline">Stage:</span>
+                  <select
+                    value={overallStatusFilter}
+                    onChange={(e) => {
+                      setOverallStatusFilter(e.target.value as any);
+                      setCurrentPage(1);
+                    }}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs outline-none focus:border-blue-500"
+                  >
+                    <option value="ALL">All Stages</option>
+                    <option value="ACTIVE">Active on Floor</option>
+                    <option value="OVERDUE">Overdue Past Shift</option>
+                    <option value="PENDING">Pending Approvals / Accept</option>
+                    <option value="CLOSURE">Closure Queue (ACCL/AROP)</option>
+                    <option value="REJECTED">Rejected</option>
+                    <option value="CLOSED">Closed / Normalized</option>
+                  </select>
+                </div>
+
                 {/* Department Dropdown Filter */}
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] font-mono font-medium text-slate-500 hidden sm:inline">Dept:</span>
@@ -1239,17 +1577,29 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
               </div>
 
               {/* Table Container with Generous Screen Space */}
-              {displayRecords.length === 0 ? (
+              {isRefreshing && displayRecords.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 animate-pulse">
+                  {Array.from({ length: 6 }).map((_, idx) => (
+                    <div key={idx} className="grid grid-cols-6 gap-4 items-center">
+                      <div className="h-4 rounded bg-slate-200" />
+                      <div className="h-4 rounded bg-slate-200" />
+                      <div className="h-4 rounded bg-slate-100 col-span-2" />
+                      <div className="h-4 rounded bg-slate-200" />
+                      <div className="h-4 rounded bg-slate-100" />
+                    </div>
+                  ))}
+                </div>
+              ) : displayRecords.length === 0 ? (
                 <EmptyState message="No work/isolation done matching the active search or filters" />
               ) : (
                 <div className="overflow-hidden rounded-xl border border-slate-200 shadow-2xs">
                   {/* Generous max-height to properly use screen space */}
-                  <div className="max-h-[460px] overflow-auto">
-                    <table className="w-full min-w-[840px] border-collapse text-left text-xs">
+                  <div className="max-h-[480px] overflow-auto">
+                    <table className="w-full min-w-[920px] border-collapse text-left text-xs">
                       <thead className="sticky top-0 z-20 bg-slate-50/95 backdrop-blur-xs text-[11px] font-mono uppercase tracking-wider text-slate-600 shadow-xs border-b border-slate-200">
                         <tr>
                           <th
-                            className="px-5 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
+                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
                             onClick={() => {
                               if (overallSortField === 'date') {
                                 setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -1267,7 +1617,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             </div>
                           </th>
                           <th
-                            className="px-5 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
+                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
                             onClick={() => {
                               if (overallSortField === 'category') {
                                 setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -1285,7 +1635,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             </div>
                           </th>
                           <th
-                            className="px-5 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
+                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
                             onClick={() => {
                               if (overallSortField === 'permitNo') {
                                 setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -1296,14 +1646,14 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             }}
                           >
                             <div className="flex items-center gap-1">
-                              <span>Permit / Isolation No.</span>
+                              <span>Permit / Scope</span>
                               {overallSortField === 'permitNo' && (
                                 <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
                               )}
                             </div>
                           </th>
                           <th
-                            className="px-5 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
+                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
                             onClick={() => {
                               if (overallSortField === 'type') {
                                 setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -1314,26 +1664,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             }}
                           >
                             <div className="flex items-center gap-1">
-                              <span>Type</span>
+                              <span>Type &amp; Hazards</span>
                               {overallSortField === 'type' && (
-                                <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
-                              )}
-                            </div>
-                          </th>
-                          <th
-                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
-                            onClick={() => {
-                              if (overallSortField === 'werks') {
-                                setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
-                              } else {
-                                setOverallSortField('werks');
-                                setOverallSortDirection('asc');
-                              }
-                            }}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>Plant</span>
-                              {overallSortField === 'werks' && (
                                 <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
                               )}
                             </div>
@@ -1350,7 +1682,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             }}
                           >
                             <div className="flex items-center gap-1">
-                              <span>Functional Loc</span>
+                              <span>Plant &amp; Asset</span>
                               {overallSortField === 'tplnr' && (
                                 <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
                               )}
@@ -1368,14 +1700,14 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             }}
                           >
                             <div className="flex items-center gap-1">
-                              <span>Ref / MO Type</span>
+                              <span>SAP Ref</span>
                               {overallSortField === 'auart' && (
                                 <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
                               )}
                             </div>
                           </th>
                           <th
-                            className="px-5 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
+                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none"
                             onClick={() => {
                               if (overallSortField === 'department') {
                                 setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -1392,77 +1724,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                               )}
                             </div>
                           </th>
-                          <th
-                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
-                            onClick={() => {
-                              if (overallSortField === 'creationTat') {
-                                setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
-                              } else {
-                                setOverallSortField('creationTat');
-                                setOverallSortDirection('desc');
-                              }
-                            }}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>Creation TAT</span>
-                              {overallSortField === 'creationTat' && (
-                                <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
-                              )}
-                            </div>
-                          </th>
-                          <th
-                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
-                            onClick={() => {
-                              if (overallSortField === 'approvalTat') {
-                                setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
-                              } else {
-                                setOverallSortField('approvalTat');
-                                setOverallSortDirection('desc');
-                              }
-                            }}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>Approval TAT</span>
-                              {overallSortField === 'approvalTat' && (
-                                <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
-                              )}
-                            </div>
-                          </th>
-                          <th
-                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
-                            onClick={() => {
-                              if (overallSortField === 'workTat') {
-                                setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
-                              } else {
-                                setOverallSortField('workTat');
-                                setOverallSortDirection('desc');
-                              }
-                            }}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>Work TAT</span>
-                              {overallSortField === 'workTat' && (
-                                <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
-                              )}
-                            </div>
-                          </th>
-                          <th
-                            className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
-                            onClick={() => {
-                              if (overallSortField === 'closingTat') {
-                                setOverallSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
-                              } else {
-                                setOverallSortField('closingTat');
-                                setOverallSortDirection('desc');
-                              }
-                            }}
-                          >
-                            <div className="flex items-center gap-1">
-                              <span>Closing TAT</span>
-                              {overallSortField === 'closingTat' && (
-                                <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
-                              )}
-                            </div>
+                          <th className="px-4 py-3.5 font-bold whitespace-nowrap">
+                            <span>Status</span>
                           </th>
                           <th
                             className="px-4 py-3.5 font-bold cursor-pointer hover:text-blue-700 select-none whitespace-nowrap"
@@ -1476,13 +1739,13 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                             }}
                           >
                             <div className="flex items-center gap-1">
-                              <span>Total TAT / SLA</span>
+                              <span>Turnaround &amp; SLA</span>
                               {overallSortField === 'totalTat' && (
                                 <span>{overallSortDirection === 'asc' ? '↑' : '↓'}</span>
                               )}
                             </div>
                           </th>
-                          <th className="px-5 py-3.5 font-bold text-right">Action</th>
+                          <th className="px-4 py-3.5 font-bold text-right">Action</th>
                         </tr>
                       </thead>
 
@@ -1490,12 +1753,20 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                         {paginatedRecords.map((r) => (
                           <tr
                             key={`${r.category}-${r.id}`}
-                            className="transition-colors hover:bg-blue-50/40"
+                            tabIndex={0}
+                            onClick={() => setSelectedRecordForDetail(r)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedRecordForDetail(r);
+                              }
+                            }}
+                            className="transition-colors hover:bg-blue-50/40 focus:outline-none focus:bg-blue-50/60 cursor-pointer"
                           >
-                            <td className="whitespace-nowrap px-5 py-3 font-mono text-slate-600">
+                            <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-600">
                               {formatDate(r.date)}
                             </td>
-                            <td className="px-5 py-3">
+                            <td className="px-4 py-3">
                               <span
                                 className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-mono font-bold ${
                                   r.category === 'permit'
@@ -1506,17 +1777,22 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                                 {r.category === 'permit' ? 'Permit' : 'Isolation'}
                               </span>
                             </td>
-                            <td className="px-5 py-3 font-mono font-bold text-slate-800">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedRecordForDetail(r)}
-                                className="hover:text-blue-700 transition-colors cursor-pointer text-left font-mono"
-                                title="Click to view full record metadata"
-                              >
-                                {r.permitNo}
-                              </button>
+                            <td className="px-4 py-3 font-mono font-bold text-slate-800">
+                              <div className="flex flex-col gap-0.5">
+                                <span className="text-[#006398] hover:underline font-mono">
+                                  {r.permitNo}
+                                </span>
+                                {(r.jobDesc || r.ktext || r.qmtxt) && (
+                                  <span
+                                    className="text-[11px] font-sans font-normal text-slate-500 truncate max-w-[200px]"
+                                    title={r.jobDesc || r.ktext || r.qmtxt}
+                                  >
+                                    {r.jobDesc || r.ktext || r.qmtxt}
+                                  </span>
+                                )}
+                              </div>
                             </td>
-                            <td className="px-5 py-3">
+                            <td className="px-4 py-3">
                               {(() => {
                                 const meta = getTypeMeta(r.category, r.type);
                                 return (
@@ -1528,35 +1804,27 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                                         <PermitTypeIcon icon={meta.icon} type={meta.code} size={13} />
                                         <span>{meta.label}</span>
                                       </span>
-                                      {r.category === 'permit' && (
-                                        <span
-                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[9px] font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/30"
-                                          title="Primary Authorization Category from SAP OData"
-                                        >
-                                          <span className="h-1.5 w-1.5 rounded-full bg-[#006398]" />
-                                          Primary
+                                      {r.isHighRisk && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                          High-Risk
                                         </span>
                                       )}
                                     </div>
 
-                                    {/* Additional Work Types (_WorkType Child Table) */}
                                     {r.additionalTypes && r.additionalTypes.length > 0 && (
-                                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                                        <span
-                                          className="text-[9px] font-mono font-bold text-purple-700 uppercase tracking-wider"
-                                          title="Additional Applicable Work Categories configured in Section A (stored in SAP child table _WorkType)"
-                                        >
-                                          +{r.additionalTypes.length} _WorkType:
+                                      <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                                        <span className="text-[9px] font-mono font-bold text-purple-700">
+                                          +{r.additionalTypes.length}:
                                         </span>
                                         {r.additionalTypes.map((addT) => {
                                           const addMeta = getPermitTypeMeta(addT);
                                           return (
                                             <span
                                               key={addT}
-                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[9px] font-bold shadow-2xs ${addMeta.badgeBg} ${addMeta.badgeText} border ${addMeta.borderClass}`}
-                                              title={`Additional Category: ${addMeta.label} (_WorkType)`}
+                                              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-mono text-[9px] font-bold ${addMeta.badgeBg} ${addMeta.badgeText} border ${addMeta.borderClass}`}
+                                              title={`Additional Work Category: ${addMeta.label}`}
                                             >
-                                              <PermitTypeIcon icon={addMeta.icon} type={addMeta.code} size={11} />
+                                              <PermitTypeIcon icon={addMeta.icon} type={addMeta.code} size={10} />
                                               <span>{addT}</span>
                                             </span>
                                           );
@@ -1568,22 +1836,19 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                               })()}
                             </td>
 
-                            {/* Plant Number (Werks) */}
-                            <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
-                              <span className="inline-flex items-center px-2 py-0.5 rounded font-bold text-[11px] bg-slate-100 text-slate-800 border border-slate-200">
-                                {r.werks || r.rawPermit?.Werks || '—'}
-                              </span>
+                            {/* Plant & Asset (Werks + Tplnr/Location) */}
+                            <td className="px-4 py-3 font-mono text-slate-700 max-w-[180px]" title={r.tplnr || r.rawPermit?.Tplnr || r.location || '—'}>
+                              <div className="flex flex-col gap-0.5">
+                                <span className="inline-flex w-fit items-center px-1.5 py-0.2 rounded font-bold text-[10px] bg-slate-100 text-slate-800 border border-slate-200">
+                                  Plant {r.werks || r.rawPermit?.Werks || '—'}
+                                </span>
+                                <span className="font-semibold text-slate-800 truncate">
+                                  {r.tplnr || r.rawPermit?.Tplnr || r.location || '—'}
+                                </span>
+                              </div>
                             </td>
 
-                            {/* Functional Location Number (Tplnr) */}
-                            <td className="px-4 py-3 font-mono text-slate-700 max-w-[150px] truncate" title={r.tplnr || r.rawPermit?.Tplnr || r.location || '—'}>
-                              <span className="font-semibold text-slate-800">{r.tplnr || r.rawPermit?.Tplnr || '—'}</span>
-                              {r.location && (
-                                <span className="block text-[10px] text-slate-400 truncate">{r.location}</span>
-                              )}
-                            </td>
-
-                            {/* Doc Ref / MO Type / Notification Type */}
+                            {/* SAP Ref (MO / Notification) */}
                             <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
                               {(r.auart || r.rawPermit?.Auart) ? (
                                 <div className="flex flex-col gap-0.5 items-start">
@@ -1620,86 +1885,71 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                               )}
                             </td>
 
-                            <td className="px-5 py-3 text-slate-700 font-medium">
+                            <td className="px-4 py-3 text-slate-700 font-medium max-w-[150px] truncate" title={r.department}>
                               {r.department}
                             </td>
 
-                            {/* 1. Creation TAT */}
-                            <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold text-[11px] ${
-                                  (r.creationTatMin || 0) > 30
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-slate-100 text-slate-800'
-                                }`}
-                                title={`Creation Step: ${r.creationTat || '—'} (Dahej SLA <= 30m)`}
-                              >
-                                <span className="material-symbols-outlined text-[12px] text-sky-600">edit_calendar</span>
-                                <span>{r.creationTat || '—'}</span>
-                              </span>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              {(() => {
+                                const st = formatPermitStatusLabel(r.status);
+                                const toneMap: Record<string, string> = {
+                                  emerald: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+                                  sky: 'bg-sky-50 text-sky-800 border-sky-200',
+                                  amber: 'bg-amber-50 text-amber-900 border-amber-200',
+                                  rose: 'bg-rose-50 text-rose-800 border-rose-200',
+                                  teal: 'bg-teal-50 text-teal-800 border-teal-200',
+                                  slate: 'bg-slate-100 text-slate-700 border-slate-200',
+                                };
+                                return (
+                                  <div className="flex flex-col gap-1 items-start">
+                                    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold border ${toneMap[st.tone]}`} title={st.code}>
+                                      {st.label}
+                                    </span>
+                                    {r.isOverdue && (
+                                      <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-rose-600 text-white">
+                                        OVERDUE
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
-                            {/* 2. Approval TAT */}
-                            <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold text-[11px] ${
-                                  (r.approvalTatMin || 0) > 120
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-slate-100 text-slate-800'
-                                }`}
-                                title={`Approval Step: ${r.approvalTat || '—'} (Dahej SLA <= 2h)`}
-                              >
-                                <span className="material-symbols-outlined text-[12px] text-indigo-600">verified</span>
-                                <span>{r.approvalTat || '—'}</span>
-                              </span>
-                            </td>
-
-                            {/* 3. Permit Work TAT */}
-                            <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
-                              <span
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold text-[11px] bg-slate-100 text-slate-800"
-                                title={`Work Execution: ${r.workTat || '—'} (Shift Authorized)`}
-                              >
-                                <span className="material-symbols-outlined text-[12px] text-emerald-600">engineering</span>
-                                <span>{r.workTat || '—'}</span>
-                              </span>
-                            </td>
-
-                            {/* 4. Permit Closing TAT */}
-                            <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold text-[11px] ${
-                                  (r.closingTatMin || 0) > 45
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-slate-100 text-slate-800'
-                                }`}
-                                title={`Closing Step: ${r.closingTat || '—'} (Dahej SLA <= 45m)`}
-                              >
-                                <span className="material-symbols-outlined text-[12px] text-purple-600">task_alt</span>
-                                <span>{r.closingTat || '—'}</span>
-                              </span>
-                            </td>
-
-                            {/* 5. Total TAT & Bottleneck Badge */}
+                            {/* Compact Turnaround & SLA Summary */}
                             <td className="px-4 py-3 font-mono text-slate-800 whitespace-nowrap">
-                              <div className="flex flex-col gap-0.5 items-start">
-                                <span className="font-bold text-xs text-slate-900">{r.totalTat || '—'}</span>
-                                {r.tat?.bottleneckStepName && r.tat.bottleneckStepName !== 'none' ? (
-                                  <span
-                                    className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-200 truncate max-w-[140px]"
-                                    title={r.tat.bottleneckReason || 'Bottleneck detected'}
-                                  >
-                                    ⚠️ {r.tat.bottleneckStepName.toUpperCase()}
-                                  </span>
-                                ) : (
-                                  <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                    ✓ SLA Met
-                                  </span>
-                                )}
+                              <div className="flex flex-col gap-1 items-start">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-xs text-slate-900">{r.totalTat || '—'}</span>
+                                  {!r.tat?.isMeasured ? (
+                                    <span
+                                      className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-100 text-slate-600 border border-slate-200"
+                                      title="Insufficient SAP header/audit timestamps to measure SLA"
+                                    >
+                                      ⏳ Unmeasured
+                                    </span>
+                                  ) : r.tat?.bottleneckStepName && r.tat.bottleneckStepName !== 'none' ? (
+                                    <span
+                                      className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-200 truncate max-w-[120px]"
+                                      title={r.tat.bottleneckReason || 'Bottleneck detected'}
+                                    >
+                                      ⚠️ {r.tat.bottleneckStepName.toUpperCase()}
+                                    </span>
+                                  ) : (
+                                    <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                      ✓ SLA Met
+                                    </span>
+                                  )}
+                                </div>
+                                <span
+                                  className="text-[10px] text-slate-500"
+                                  title="Stage breakdown: Approval (Target ≤2h) · Work Shift · Closing (Target ≤45m)"
+                                >
+                                  Appr {r.approvalTat || '—'} · Work {r.workTat || '—'} · Close {r.closingTat || '—'}
+                                </span>
                               </div>
                             </td>
 
-                            <td className="px-5 py-3 text-right">
+                            <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1722,14 +1972,14 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                       <tfoot className="border-t border-slate-200 bg-slate-50 font-display">
                         <tr className="sticky bottom-0 z-20 bg-slate-50 shadow-xs">
                           <td
-                            colSpan={5}
-                            className="px-5 py-3.5 font-bold text-slate-700 bg-slate-50 border-t border-slate-200"
+                            colSpan={4}
+                            className="px-4 py-3.5 font-bold text-slate-700 bg-slate-50 border-t border-slate-200"
                           >
-                            Total Activity ({recordView === 'live' ? 'Live <3M' : 'Archived >3M'})
+                            Total Activity ({recordView === 'all' ? 'All Matching' : recordView === 'live' ? 'Recent <3M' : 'Older >3M'})
                           </td>
                           <td
                             colSpan={6}
-                            className="px-5 py-3.5 font-mono font-extrabold text-slate-900 bg-slate-50 border-t border-slate-200 text-right pr-8"
+                            className="px-4 py-3.5 font-mono font-extrabold text-slate-900 bg-slate-50 border-t border-slate-200 text-right pr-6"
                           >
                             {displayRecords.length} records matching
                           </td>
@@ -1793,51 +2043,61 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
               )}
             </div>
 
-            {/* Stacked Matrix Reports in Overall View */}
-            <div className="space-y-6">
-              <PermitTypeCode
-                records={permitRecords}
-                startDate={permitStart}
-                endDate={permitEnd}
-                onStartDate={handlePermitStartDateChange}
-                onEndDate={handlePermitEndDateChange}
-                searchOpen={permitSearchOpen}
-                onToggleSearch={() => setPermitSearchOpen((v) => !v)}
-                search={permitSearch}
-                onSearch={setPermitSearch}
-                selectedPresets={permitPresets}
-                onTogglePreset={(p) => togglePreset('permit', p)}
-                presetOpen={permitPresetOpen}
-                onTogglePresetMenu={() => {
-                  setPermitPresetOpen((v) => !v);
-                  setIsolationPresetOpen(false);
-                }}
-                onClearPresets={() => handleClearPresets('permit')}
-                isInitialView={!permitStart && permitPresets.length === 0}
-                onCellDrillDown={handleCellDrillDown}
-              />
+            {/* Quick-Jump Strip to Specialized Analytics Tabs (Avoids duplicating matrices on Overview) */}
+            <div className="no-print rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 className="text-sm sm:text-base font-display font-bold text-slate-900">
+                    Deep-Dive Matrices &amp; Lifecycle Analytics
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Jump directly to departmental cross-tabulations, daily trend charts, or sub-minute TAT bottlenecks.
+                  </p>
+                </div>
 
-              <IsolationType
-                records={isolationRecords}
-                startDate={isolationStart}
-                endDate={isolationEnd}
-                onStartDate={handleIsolationStartDateChange}
-                onEndDate={handleIsolationEndDateChange}
-                searchOpen={isolationSearchOpen}
-                onToggleSearch={() => setIsolationSearchOpen((v) => !v)}
-                search={isolationSearch}
-                onSearch={setIsolationSearch}
-                selectedPresets={isolationPresets}
-                onTogglePreset={(p) => togglePreset('isolation', p)}
-                presetOpen={isolationPresetOpen}
-                onTogglePresetMenu={() => {
-                  setIsolationPresetOpen((v) => !v);
-                  setPermitPresetOpen(false);
-                }}
-                onClearPresets={() => handleClearPresets('isolation')}
-                isInitialView={!isolationStart && isolationPresets.length === 0}
-                onCellDrillDown={handleCellDrillDown}
-              />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('permit')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-xs font-bold text-[#006398] hover:bg-blue-100 transition cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">description</span>
+                    <span>Permit Matrix ({permitRecords.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('isolation')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50/70 px-3.5 py-2 text-xs font-bold text-purple-800 hover:bg-purple-100 transition cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">lock</span>
+                    <span>Isolation Matrix ({isolationRecords.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('analytics')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">query_stats</span>
+                    <span>Charts &amp; Analytics</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tat')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">timer</span>
+                    <span>Turnaround (TAT)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('users')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">group</span>
+                    <span>User Performance</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
         )}
@@ -1905,12 +2165,27 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           />
         )}
 
+        {/* TAB 6: USER ID CREATION & PERFORMANCE REPORT */}
+        {activeTab === 'users' && (
+          <UserPerformanceReport
+            records={permitRecords}
+            onDrillDownUser={(title, userRecords) =>
+              setDrillDownModal({
+                isOpen: true,
+                title,
+                subtitle: `${userRecords.length} permit(s) matching selected SAP User ID`,
+                records: userRecords,
+              })
+            }
+          />
+        )}
+
         {/* Footer */}
         <footer className="flex flex-col gap-2 rounded-2xl border border-slate-200/90 bg-white p-4 text-xs text-slate-500 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-700">GFL Dahej Central PTW Analytics</span>
+            <span className="font-bold text-slate-700">GFL PTW Executive Analytics</span>
             <span>•</span>
-            <span>Plant {selectedPlant}</span>
+            <span>{formatPlantLabel(selectedPlant)}</span>
           </div>
           <span className="text-slate-400">
             Departments and type columns are generated dynamically from matching SAP records.
@@ -1978,7 +2253,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                         `"${r.qmart || r.rawPermit?.Qmart || ''}"`,
                         `"${r.qmnum || r.rawPermit?.Qmnum || ''}"`,
                         `"${r.department}"`,
-                        `"${r.location || 'Dahej Complex'}"`,
+                        `"${r.location || ''}"`,
                         `"${r.status || 'ACTIVE'}"`,
                         `"${r.creationTat || '—'}"`,
                         `"${r.approvalTat || '—'}"`,
@@ -2060,17 +2335,17 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                                 {r.isAdditional ? (
                                   <span
                                     className="px-1.5 py-0.2 rounded font-mono text-[9px] font-bold bg-purple-100 text-purple-800 border border-purple-200"
-                                    title={`Additional category (_WorkType) on primary ${r.actualType || 'Permit'}`}
+                                    title={`Additional category attached to primary ${r.actualType || 'Permit'}`}
                                   >
-                                    _WorkType Additional
+                                    Additional Work
                                   </span>
                                 ) : (
                                   r.category === 'permit' && (
                                     <span
                                       className="px-1.5 py-0.2 rounded font-mono text-[9px] font-bold bg-[#006398]/10 text-[#006398] border border-[#006398]/30"
-                                      title="Primary Permit Category (SAP Config OData)"
+                                      title="Primary Permit Type"
                                     >
-                                      Primary / Actual
+                                      Primary Type
                                     </span>
                                   )
                                 )}
@@ -2159,246 +2434,388 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           <div
             role="dialog"
             aria-modal="true"
-            className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[100] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md animate-in fade-in duration-150 overflow-y-auto"
+            aria-labelledby="record-inspector-title"
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 p-3 sm:p-6 backdrop-blur-sm animate-in fade-in duration-150"
             onClick={() => setSelectedRecordForDetail(null)}
           >
-            <div
-              className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4 my-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold ${
-                      selectedRecordForDetail.category === 'permit'
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-violet-100 text-violet-700'
-                    }`}
-                  >
-                    {selectedRecordForDetail.category === 'permit' ? 'P' : 'I'}
-                  </span>
-                  <div>
-                    <h3 className="font-display font-bold text-slate-900">
-                      {selectedRecordForDetail.permitNo}
-                    </h3>
-                    <p className="text-[11px] font-mono text-slate-500">
-                      {selectedRecordForDetail.category.toUpperCase()} • {selectedRecordForDetail.type}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedRecordForDetail(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+            {(() => {
+              const r = selectedRecordForDetail;
+              const stInfo = formatPermitStatusLabel(r.status);
+              const plantCode = r.werks || r.rawPermit?.Werks || '';
+              const primaryMeta = getTypeMeta(r.category, r.actualType || r.type);
+              const refText =
+                r.ktext ||
+                r.rawPermit?.Ktext ||
+                (r.rawPermit as any)?.KTEXT ||
+                r.qmtxt ||
+                r.rawPermit?.Qmtxt ||
+                '';
+              const toneBadgeMap: Record<string, string> = {
+                emerald: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+                sky: 'bg-sky-50 text-sky-800 border-sky-200',
+                amber: 'bg-amber-50 text-amber-900 border-amber-200',
+                rose: 'bg-rose-50 text-rose-800 border-rose-200',
+                teal: 'bg-teal-50 text-teal-800 border-teal-200',
+                slate: 'bg-slate-100 text-slate-700 border-slate-200',
+              };
+              const stepStatusMeta: Record<string, { label: string; cls: string }> = {
+                completed: { label: 'Completed', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+                in_progress: { label: 'In Progress', cls: 'bg-blue-50 text-blue-700 border-blue-200' },
+                pending: { label: 'Pending', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+                na: { label: 'Not Synced', cls: 'bg-slate-100 text-slate-500 border-slate-200' },
+              };
+
+              return (
+                <div
+                  className="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  <span className="material-symbols-outlined text-[18px]">close</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <span className="text-slate-400 font-mono text-[10px] block">Date</span>
-                  <span className="font-mono font-bold text-slate-800">{formatDate(selectedRecordForDetail.date)}</span>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <span className="text-slate-400 font-mono text-[10px] block">Department</span>
-                  <span className="font-semibold text-slate-800">{selectedRecordForDetail.department}</span>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <span className="text-slate-400 font-mono text-[10px] block">Status</span>
-                  <span className="font-mono font-bold text-emerald-700">{selectedRecordForDetail.status || 'ACTIVE'}</span>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <span className="text-slate-400 font-mono text-[10px] block">Location</span>
-                  <span className="font-semibold text-slate-800">{selectedRecordForDetail.location || 'Dahej Complex'}</span>
-                </div>
-              </div>
-
-              {/* SAP Technical & Order References */}
-              <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-2 text-xs">
-                <div className="flex items-center justify-between font-bold text-slate-800">
-                  <span className="flex items-center gap-1.5">
-                    <span className="material-symbols-outlined text-[16px] text-blue-600">domain</span>
-                    <span>SAP Technical Reference</span>
-                  </span>
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-200 font-bold">
-                    Plant: {selectedRecordForDetail.werks || selectedRecordForDetail.rawPermit?.Werks || '—'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="bg-white p-2 rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 font-mono text-[9px] block uppercase font-bold">Functional Location</span>
-                    <span className="font-mono font-bold text-slate-800 break-all">
-                      {selectedRecordForDetail.tplnr || selectedRecordForDetail.rawPermit?.Tplnr || '—'}
-                    </span>
-                  </div>
-
-                  <div className="bg-white p-2 rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 font-mono text-[9px] block uppercase font-bold">Equipment Tag</span>
-                    <span className="font-mono font-bold text-slate-800">
-                      {selectedRecordForDetail.equnr || selectedRecordForDetail.rawPermit?.Equnr || '—'}
-                    </span>
-                  </div>
-
-                  <div className="col-span-2 bg-white p-2 rounded-lg border border-slate-200/80">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400 font-mono text-[9px] block uppercase font-bold">
-                        {(selectedRecordForDetail.auart || selectedRecordForDetail.rawPermit?.Auart)
-                          ? `Maintenance Order (${selectedRecordForDetail.auart || selectedRecordForDetail.rawPermit?.Auart})`
-                          : (selectedRecordForDetail.qmart || selectedRecordForDetail.rawPermit?.Qmart)
-                          ? `Notification (${selectedRecordForDetail.qmart || selectedRecordForDetail.rawPermit?.Qmart})`
-                          : 'Reference Document'}
-                      </span>
-                      <span className="font-mono font-bold text-blue-700 text-[11px]">
-                        {selectedRecordForDetail.aufnr || selectedRecordForDetail.rawPermit?.Aufnr || selectedRecordForDetail.qmnum || selectedRecordForDetail.rawPermit?.Qmnum || '—'}
-                      </span>
-                    </div>
-                    {(selectedRecordForDetail.ktext || selectedRecordForDetail.rawPermit?.Ktext || (selectedRecordForDetail.rawPermit as any)?.KTEXT || selectedRecordForDetail.qmtxt || selectedRecordForDetail.rawPermit?.Qmtxt) && (
-                      <p className="text-slate-600 font-medium text-[11px] mt-1 italic">
-                        "{selectedRecordForDetail.ktext || selectedRecordForDetail.rawPermit?.Ktext || (selectedRecordForDetail.rawPermit as any)?.KTEXT || selectedRecordForDetail.qmtxt || selectedRecordForDetail.rawPermit?.Qmtxt}"
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Active Work Categories Details (Primary & SAP _WorkType) */}
-              {selectedRecordForDetail.category === 'permit' && (
-                <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-slate-800">
-                      Permit Category / Type (SAP Config OData)
-                    </span>
-                    <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200">
-                      Primary: {selectedRecordForDetail.actualType || selectedRecordForDetail.type}
-                    </span>
-                  </div>
-
-                  <div>
-                    <span className="text-[10px] font-bold font-mono uppercase tracking-wider text-slate-500 block mb-1.5">
-                      Additional Applicable Work Categories (SAP child table _WorkType)
-                    </span>
-                    {selectedRecordForDetail.additionalTypes && selectedRecordForDetail.additionalTypes.length > 0 ? (
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-full font-mono text-[10px] font-bold bg-purple-100 text-purple-800">
-                          {selectedRecordForDetail.additionalTypes.length + 1} Active Categories · _WorkType Active
-                        </span>
-                        {selectedRecordForDetail.additionalTypes.map((addType) => (
-                          <span
-                            key={addType}
-                            className="px-2 py-0.5 rounded-md font-mono text-xs font-bold bg-white text-purple-900 border border-purple-200 shadow-2xs"
-                          >
-                            + {addType}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-xs text-slate-400 italic">
-                        No additional work categories configured (Single-category permit).
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Turnaround Time (TAT) Step-by-Step Lifecycle Analysis */}
-              {selectedRecordForDetail.tat && (
-                <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[18px] text-[#006398]">timer</span>
-                      <span className="font-bold text-xs text-slate-800">
-                        Turnaround Time (TAT) Step-by-Step Lifecycle Analysis
-                      </span>
-                    </div>
-                    <span className="font-mono text-xs font-black text-[#006398] bg-blue-100/80 px-2 py-0.5 rounded-md border border-blue-200">
-                      Total: {selectedRecordForDetail.tat.totalTat}
-                    </span>
-                  </div>
-
-                  {/* 4 Step Timeline */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                    {selectedRecordForDetail.tat.steps.map((st) => (
-                      <div
-                        key={st.name}
-                        className={`p-2.5 rounded-lg border ${
-                          st.isBottleneck
-                            ? 'bg-rose-50/70 border-rose-200'
-                            : st.status === 'completed'
-                            ? 'bg-white border-slate-200'
-                            : 'bg-amber-50/40 border-amber-200'
+                  {/* Sticky Modal Header */}
+                  <div className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-200/80 bg-gradient-to-r from-slate-50 to-white px-5 py-4">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <span
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-black shadow-2xs ${
+                          r.category === 'permit'
+                            ? 'bg-blue-100 text-[#006398] border border-blue-200'
+                            : 'bg-violet-100 text-violet-800 border border-violet-200'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-700 text-[11px]">{st.label}</span>
+                        <PermitTypeIcon icon={primaryMeta.icon} type={primaryMeta.code} size={18} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 id="record-inspector-title" className="font-display text-base sm:text-lg font-extrabold text-slate-900 font-mono">
+                            {r.permitNo}
+                          </h3>
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${toneBadgeMap[stInfo.tone]}`} title={stInfo.code}>
+                            {stInfo.label} ({stInfo.code})
+                          </span>
+                          {r.isOverdue && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-rose-600 text-white">
+                              OVERDUE
+                            </span>
+                          )}
+                          {r.isHighRisk && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              High-Risk
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-500 truncate">
+                          {r.category === 'permit' ? primaryMeta.label : `${primaryMeta.label} Isolation`}
+                          {plantCode ? ` · ${formatPlantLabel(plantCode)}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecordForDetail(null)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
+                      aria-label="Close inspector"
+                      title="Close (Esc)"
+                    >
+                      <span className="material-symbols-outlined text-[20px]">close</span>
+                    </button>
+                  </div>
+
+                  {/* Scrollable Modal Body */}
+                  <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                    {/* Operational Summary Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+                        <span className="text-slate-400 font-mono text-[10px] uppercase tracking-wider block">
+                          Date &amp; Shift Validity
+                        </span>
+                        <div className="mt-0.5 font-mono font-bold text-slate-900">
+                          {formatDate(r.date)}
+                          {r.validTo && r.validTo !== r.date ? ` → ${formatDate(r.validTo)}` : ''}
+                          {r.validToTime ? ` (until ${r.validToTime.slice(0, 5)})` : ''}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+                        <span className="text-slate-400 font-mono text-[10px] uppercase tracking-wider block">
+                          Department
+                        </span>
+                        <div className="mt-0.5 font-semibold text-slate-900">{r.department}</div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+                        <span className="text-slate-400 font-mono text-[10px] uppercase tracking-wider block">
+                          Operating Plant &amp; Area
+                        </span>
+                        <div className="mt-0.5 font-semibold text-slate-900">
+                          {plantCode ? formatPlantLabel(plantCode) : '—'}
+                          {r.location ? ` · ${r.location}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3">
+                        <span className="text-slate-400 font-mono text-[10px] uppercase tracking-wider block">
+                          Safety Prerequisites
+                        </span>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                            r.gasRequired ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-white text-slate-500 border-slate-200'
+                          }`}>
+                            Gas Test: {r.gasRequired ? 'Required' : 'No'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                            r.lotoRequired ? 'bg-purple-50 text-purple-800 border-purple-200' : 'bg-white text-slate-500 border-slate-200'
+                          }`}>
+                            LOTO Isolation: {r.lotoRequired ? 'Required' : 'No'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {r.jobDesc && (
+                        <div className="sm:col-span-2 rounded-xl border border-slate-200/80 bg-white p-3">
+                          <span className="text-slate-400 font-mono text-[10px] uppercase tracking-wider block">
+                            Job Scope / Work Description
+                          </span>
+                          <p className="mt-0.5 text-xs font-medium text-slate-800 leading-relaxed">{r.jobDesc}</p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* SAP Technical & Order References */}
+                    <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between font-bold text-slate-800">
+                        <span className="flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-[16px] text-[#006398]">domain</span>
+                          <span>SAP Technical &amp; Order Reference</span>
+                        </span>
+                        {plantCode && (
+                          <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-md bg-blue-50 text-[#006398] border border-blue-200 font-bold">
+                            {formatPlantLabel(plantCode)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                        <div className="bg-white p-2.5 rounded-lg border border-slate-200/80">
+                          <span className="text-slate-400 font-mono text-[9px] block uppercase font-bold">Functional Location</span>
+                          <span className="font-mono font-bold text-slate-800 break-all">
+                            {r.tplnr || r.rawPermit?.Tplnr || '—'}
+                          </span>
+                        </div>
+
+                        <div className="bg-white p-2.5 rounded-lg border border-slate-200/80">
+                          <span className="text-slate-400 font-mono text-[9px] block uppercase font-bold">Equipment Tag</span>
+                          <span className="font-mono font-bold text-slate-800">
+                            {r.equnr || r.rawPermit?.Equnr || '—'}
+                          </span>
+                        </div>
+
+                        <div className="sm:col-span-2 bg-white p-2.5 rounded-lg border border-slate-200/80">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-400 font-mono text-[9px] block uppercase font-bold">
+                              {(r.auart || r.rawPermit?.Auart)
+                                ? `Maintenance Order (${r.auart || r.rawPermit?.Auart})`
+                                : (r.qmart || r.rawPermit?.Qmart)
+                                ? `Notification (${r.qmart || r.rawPermit?.Qmart})`
+                                : 'Reference Document'}
+                            </span>
+                            <span className="font-mono font-bold text-[#006398] text-[11px]">
+                              {r.aufnr || r.rawPermit?.Aufnr || r.qmnum || r.rawPermit?.Qmnum || '—'}
+                            </span>
+                          </div>
+                          {refText && (
+                            <p className="text-slate-600 font-medium text-[11px] mt-1">
+                              {refText}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Authorized Work Categories (Permits) */}
+                    {r.category === 'permit' && (
+                      <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-slate-800">
+                            Authorized Work Categories
+                          </span>
                           <span
-                            className={`font-mono font-bold text-[10px] px-1.5 py-0.2 rounded ${
-                              st.isBottleneck
-                                ? 'bg-rose-100 text-rose-800'
-                                : 'bg-slate-100 text-slate-800'
-                            }`}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md font-mono text-[10px] font-bold border ${primaryMeta.badgeBg} ${primaryMeta.badgeText} ${primaryMeta.borderClass}`}
                           >
-                            {st.tatFormatted}
+                            <PermitTypeIcon icon={primaryMeta.icon} type={primaryMeta.code} size={12} />
+                            <span>Primary: {primaryMeta.label}</span>
                           </span>
                         </div>
-                        <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                          <span>SLA: &le; {formatDurationMinutes(st.targetMin)}</span>
-                          <span className={st.status === 'completed' ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
-                            {st.status.toUpperCase()}
-                          </span>
-                        </div>
-                        {st.detail && (
-                          <p className="mt-1 text-[10px] text-slate-500 leading-tight">
-                            {st.detail}
+
+                        {r.additionalTypes && r.additionalTypes.length > 0 ? (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-2 py-0.5 rounded-full font-mono text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                              {r.additionalTypes.length + 1} Combined Work Types
+                            </span>
+                            {r.additionalTypes.map((addType) => {
+                              const addMeta = getPermitTypeMeta(addType);
+                              return (
+                                <span
+                                  key={addType}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-bold border shadow-2xs ${addMeta.badgeBg} ${addMeta.badgeText} ${addMeta.borderClass}`}
+                                  title={`${addMeta.label} (${addMeta.code})`}
+                                >
+                                  <PermitTypeIcon icon={addMeta.icon} type={addMeta.code} size={12} />
+                                  <span>{addMeta.label}</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500">
+                            Single-category permit (no supplementary work hazards attached).
                           </p>
                         )}
                       </div>
-                    ))}
+                    )}
+
+                    {/* Turnaround Time (TAT) Step-by-Step Lifecycle Analysis */}
+                    {r.tat && (
+                      <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[18px] text-[#006398]">timer</span>
+                            <span className="font-bold text-xs text-slate-800">
+                              Turnaround Time (TAT) Lifecycle Breakdown
+                            </span>
+                          </div>
+                          <span className="font-mono text-xs font-black text-[#006398] bg-blue-100/80 px-2.5 py-0.5 rounded-md border border-blue-200">
+                            Elapsed: {r.tat.totalTat}
+                          </span>
+                        </div>
+
+                        {/* 4 Step Timeline */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                          {r.tat.steps.map((st) => {
+                            const badge = stepStatusMeta[st.status] || stepStatusMeta.na;
+                            return (
+                              <div
+                                key={st.name}
+                                className={`p-3 rounded-xl border ${
+                                  st.isBottleneck
+                                    ? 'bg-rose-50/70 border-rose-200'
+                                    : st.status === 'completed'
+                                    ? 'bg-white border-slate-200'
+                                    : st.status === 'in_progress'
+                                    ? 'bg-blue-50/30 border-blue-200'
+                                    : 'bg-white/80 border-slate-200/80'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-800 text-[11px]">{st.label}</span>
+                                  <span
+                                    className={`font-mono font-bold text-[11px] px-2 py-0.5 rounded ${
+                                      st.isBottleneck
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : 'bg-slate-100 text-slate-900'
+                                    }`}
+                                  >
+                                    {st.tatFormatted}
+                                  </span>
+                                </div>
+                                <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono">
+                                  <span className="text-slate-500">Target: &le; {formatDurationMinutes(st.targetMin)}</span>
+                                  <span className={`px-1.5 py-0.2 rounded border font-semibold font-sans ${badge.cls}`}>
+                                    {badge.label}
+                                  </span>
+                                </div>
+                                {st.detail && (
+                                  <p className="mt-1.5 text-[10px] text-slate-500 leading-snug">
+                                    {st.detail}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Honest Lifecycle Diagnostic Callout */}
+                        {r.isOverdue ? (
+                          <div className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs">
+                            <span className="material-symbols-outlined text-[16px] text-rose-600 shrink-0 mt-0.5">error</span>
+                            <div className="text-[11px]">
+                              <span className="font-bold">Shift Overdue: </span>
+                              <span>Validity window expired without permit handback/closure.</span>
+                            </div>
+                          </div>
+                        ) : !r.tat.isMeasured ? (
+                          <div className="flex items-start gap-2 p-2.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-xs">
+                            <span className="material-symbols-outlined text-[16px] text-slate-500 shrink-0 mt-0.5">info</span>
+                            <div className="text-[11px]">
+                              <span className="font-bold">Audit Sync Needed for Step SLA: </span>
+                              <span>Creation/approval step intervals will populate once detailed audit timestamps are synced in the Turnaround Time (TAT) tab.</span>
+                            </div>
+                          </div>
+                        ) : r.tat.bottleneckReason ? (
+                          <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                            <span className="material-symbols-outlined text-[16px] text-amber-600 shrink-0 mt-0.5">warning</span>
+                            <div className="text-[11px]">
+                              <span className="font-bold">Process Bottleneck: </span>
+                              <span>{r.tat.bottleneckReason}</span>
+                            </div>
+                          </div>
+                        ) : r.tat.isLivePending ? (
+                          <div className="flex items-start gap-2 p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs">
+                            <span className="material-symbols-outlined text-[16px] text-blue-600 shrink-0 mt-0.5">schedule</span>
+                            <div className="text-[11px]">
+                              <span className="font-bold">{r.tat.pendingStageLabel || 'Active Workflow Stage'}: </span>
+                              <span>Measured steps so far meet SLA; permit is currently progressing through authorization/closure.</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium">
+                            <span className="material-symbols-outlined text-[15px] text-emerald-600">check_circle</span>
+                            <span>All measured lifecycle steps executed within target safety SLA benchmarks.</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Bottleneck Diagnostic Callout */}
-                  {selectedRecordForDetail.tat.bottleneckReason ? (
-                    <div className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                      <span className="material-symbols-outlined text-[16px] text-amber-600 shrink-0 mt-0.5">warning</span>
-                      <div className="text-[11px]">
-                        <span className="font-bold">Process Bottleneck: </span>
-                        <span>{selectedRecordForDetail.tat.bottleneckReason}</span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-1.5 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium">
-                      <span className="material-symbols-outlined text-[15px] text-emerald-600">check_circle</span>
-                      <span>All lifecycle steps executed within standard safety SLA benchmarks.</span>
-                    </div>
-                  )}
-                </div>
-              )}
+                  {/* Sticky Modal Footer */}
+                  <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 bg-slate-50/80 px-5 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedRecordForDetail(null);
+                        setActiveTab('tat');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px] text-[#006398]">timer</span>
+                      <span>View Full TAT Audit</span>
+                    </button>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                {onOpenPermit && selectedRecordForDetail.category === 'permit' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const pNo = selectedRecordForDetail.permitNo;
-                      setSelectedRecordForDetail(null);
-                      onOpenPermit(pNo);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition cursor-pointer"
-                  >
-                    <span>Open in Permit Approver</span>
-                    <span className="material-symbols-outlined text-[16px]">launch</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedRecordForDetail(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
+                    <div className="flex items-center gap-2">
+                      {onOpenPermit && r.category === 'permit' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const pNo = r.permitNo;
+                            setSelectedRecordForDetail(null);
+                            onOpenPermit(pNo);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#006398] px-4 py-2 text-xs font-semibold text-white hover:bg-[#004e78] transition shadow-2xs cursor-pointer"
+                        >
+                          <span>Open Full Permit Record</span>
+                          <span className="material-symbols-outlined text-[16px]">launch</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRecordForDetail(null)}
+                        className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>,
           document.body
         )}

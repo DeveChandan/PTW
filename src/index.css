@@ -219,7 +219,7 @@ body {
     clear: both !important;
     width: 100% !important;
     max-width: 100% !important;
-    min-height: 265mm !important;
+    min-height: 283mm !important;
     height: auto !important;
     max-height: none !important;
     box-sizing: border-box !important;
@@ -245,7 +245,7 @@ body {
     break-inside: avoid-page !important;
   }
 
-  /* JHA Official Print: block layout in print to guarantee Chromium honors break-inside: avoid */
+  /* JHA Official Print: allow multi-page table pagination cleanly without slicing an outer container border */
   .jha-official-print .print-page {
     display: block !important;
     width: 100% !important;
@@ -255,7 +255,13 @@ body {
     max-height: none !important;
     page-break-inside: auto !important;
     break-inside: auto !important;
-    padding: 8px 10px !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .jha-official-print thead {
+    display: table-header-group !important;
   }
 
   .jha-official-print table {
@@ -313,5 +319,21 @@ fieldset.field-highlight-error {
   border-color: #e11d48 !important;
   background-color: rgba(254, 242, 242, 0.45) !important;
 }
+
+/* Global Keyboard Accessibility Focus Ring */
+:where(button, a, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid #006398;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 
 

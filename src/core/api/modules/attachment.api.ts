@@ -101,6 +101,53 @@ export function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const PREVIEW_EXTENSION_MIME_MAP: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+/**
+ * Utility: Resolves MIME type for inline document preview from explicit File/API MIME type
+ * or filename extension fallback (handles browsers leaving File.type empty).
+ */
+export function resolvePreviewMimeType(fileName: string, explicitMimeType?: string): string {
+  const trimmed = (explicitMimeType || '').trim();
+  if (trimmed && trimmed !== 'application/octet-stream') {
+    return trimmed;
+  }
+  const ext = (fileName || '').split('.').pop()?.trim().toLowerCase() || '';
+  return PREVIEW_EXTENSION_MIME_MAP[ext] || trimmed || 'application/octet-stream';
+}
+
+/**
+ * Utility: Filters incoming files to omit duplicates (matching name + size) already queued.
+ */
+export function mergeUniquePendingFiles<T extends { name: string; size: number }>(
+  existing: T[],
+  incoming: T[]
+): { merged: T[]; addedCount: number; omittedCount: number } {
+  const uniqueIncoming = incoming.filter(
+    (inc) => !existing.some((curr) => curr.name === inc.name && curr.size === inc.size)
+  );
+  return {
+    merged: [...existing, ...uniqueIncoming],
+    addedCount: uniqueIncoming.length,
+    omittedCount: incoming.length - uniqueIncoming.length,
+  };
+}
+
 /**
  * Utility: Formats Gas Test ObjectId as PermitNo/TestSeq (e.g. PTW0000108/001)
  */

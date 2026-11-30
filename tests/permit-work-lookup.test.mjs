@@ -4,12 +4,12 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 
 const bundled = await build({
-  stdin: { contents: `export { authApi } from './src/core/api/modules/auth.api'; export * from './src/core/api/modules/permitWorkLookup.api'; export * from './src/core/api/modules/permitCreate.validation'; export * from './src/core/api/modules/permitCreate.api'; export { odataClient } from './src/core/api/odataClient';`, resolveDir: process.cwd(), loader: 'ts' },
+  stdin: { contents: `export { authApi } from './src/core/api/modules/auth.api'; export * from './src/core/api/modules/permitWorkLookup.api'; export * from './src/core/ptw/workReferenceFilters'; export * from './src/core/api/modules/permitCreate.validation'; export * from './src/core/api/modules/permitCreate.api'; export { buildUserIdODataFilter } from './src/core/api/modules/sitePermit.api'; export { matchesPermitUserIdFilter, extractDistinctPermitUserIds, countActiveRegisterFilters } from './src/features/permits/PermitDisplayWorkspace'; export { odataClient } from './src/core/api/odataClient';`, resolveDir: process.cwd(), loader: 'tsx' },
   bundle: true, write: false, platform: 'node', format: 'cjs', define: { 'import.meta.env': '{}' },
 });
 const compiled = { exports: {} };
 new Function('require', 'module', 'exports', bundled.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { authApi, preparePermitCreate, permitCreateApi, PermitCreateUnconfirmedError, buildWorkFilter, validateWorkSearch, availableSources, availableOrderTypes, referenceKey, toPermitReferenceFields, permitWorkLookupApi, odataClient } = compiled.exports;
+const { authApi, preparePermitCreate, permitCreateApi, PermitCreateUnconfirmedError, buildWorkFilter, validateWorkSearch, availableSources, availableOrderTypes, referenceKey, toPermitReferenceFields, isNotificationHeaderTextMode, permitWorkLookupApi, odataClient, defaultWorkReferenceFilters, extractWorkReferenceFacets, filterAndSortWorkReferences, countActiveWorkFilters, buildUserIdODataFilter, matchesPermitUserIdFilter, extractDistinctPermitUserIds, countActiveRegisterFilters } = compiled.exports;
 const base = { category: 'Preventive', source: 'order', fromDate: '2026-09-01', toDate: '2026-09-25', orderType: '' };
 const fixture = {
   ReferenceId: '000040001234', ReferenceSource: 'ORDER', WorkCategory: 'PREVENTIVE', OrderNotifType: 'PM01',
@@ -402,4 +402,214 @@ test('blank reference permit create allows empty Aufnr/Qmnum/Auart/Qmtxt when op
     /Aufnr must be at most 12 characters/
   );
 });
+
+test('Step 1.3 work reference filters support Work Center, Area, Date, Priority, Type/Category, Keyword and Sorting', () => {
+  const rows = [
+    {
+      ...fixture,
+      ReferenceId: '10002360',
+      ReferenceSource: 'NOTIFICATION',
+      WorkCategory: 'Breakdown/Corrective',
+      OrderNotifType: 'M2',
+      JobDescription: 'Reactor seal check',
+      WorkDate: '2026-11-11',
+      Plant: '1002',
+      WorkCenter: 'DMEC-TF3',
+      WorkCenterDesc: 'MECHANICAL TFE 3',
+      AreaLoc: 'POL',
+      LocationDesc: 'TFE 3 PLANT',
+      Priority: '2',
+    },
+    {
+      ...fixture,
+      ReferenceId: '10002359',
+      ReferenceSource: 'NOTIFICATION',
+      WorkCategory: 'Breakdown/Corrective',
+      OrderNotifType: 'M2',
+      JobDescription: 'Breakdown Maintenance Notification Test',
+      WorkDate: '2026-11-10',
+      Plant: '1002',
+      WorkCenter: 'DMEC-89R',
+      WorkCenterDesc: 'MECHANICAL 8/9 REACTOR',
+      AreaLoc: 'POL',
+      LocationDesc: '8/9TH REACTOR PLANT',
+      Priority: '1',
+    },
+    {
+      ...fixture,
+      ReferenceId: '40009901',
+      ReferenceSource: 'ORDER',
+      WorkCategory: 'PREVENTIVE',
+      OrderNotifType: 'PM01',
+      JobDescription: 'Compressor PM inspection',
+      WorkDate: '2026-11-05',
+      Plant: '1001',
+      WorkCenter: 'DELEC-01',
+      WorkCenterDesc: 'ELECTRICAL SUB-1',
+      AreaLoc: 'UTL',
+      LocationDesc: 'UTILITY SUBSTATION',
+      Priority: '3',
+    },
+  ];
+
+  const facets = extractWorkReferenceFacets(rows);
+  assert.equal(facets.workCenters.length, 3);
+  assert.equal(facets.dates.length, 3);
+  assert.equal(facets.areas.length, 2);
+  assert.equal(facets.priorities.length, 3);
+  assert.equal(facets.typeCategories.length, 2);
+
+  const baseFilters = defaultWorkReferenceFilters();
+  assert.equal(countActiveWorkFilters(baseFilters), 0);
+
+  // Filter by Work Center
+  const wcFiltered = filterAndSortWorkReferences(rows, { ...baseFilters, workCenter: 'DMEC-89R' }, 'plant-asc');
+  assert.deepEqual(wcFiltered.map((r) => r.ReferenceId), ['10002359']);
+
+  // Filter by exact Date
+  const dateFiltered = filterAndSortWorkReferences(rows, { ...baseFilters, dateFilter: '2026-11-11' }, 'plant-asc');
+  assert.deepEqual(dateFiltered.map((r) => r.ReferenceId), ['10002360']);
+
+  // Filter by relative Date window (today / last-2-days)
+  const fixedNow = new Date('2026-11-11T10:00:00');
+  const recentFiltered = filterAndSortWorkReferences(rows, { ...baseFilters, dateFilter: 'last-2-days' }, 'date-desc', fixedNow);
+  assert.deepEqual(recentFiltered.map((r) => r.ReferenceId), ['10002360', '10002359']);
+
+  // Filter by Type & Category + Priority
+  const typePriorityFiltered = filterAndSortWorkReferences(rows, { ...baseFilters, typeCategory: 'PM01__PREVENTIVE', priority: '3' }, 'plant-asc');
+  assert.deepEqual(typePriorityFiltered.map((r) => r.ReferenceId), ['40009901']);
+
+  // Filter by Keyword + Work Center sort
+  const kwSorted = filterAndSortWorkReferences(rows, { ...baseFilters, keyword: 'mechanical' }, 'work-center');
+  assert.deepEqual(kwSorted.map((r) => r.WorkCenter), ['DMEC-89R', 'DMEC-TF3']);
+  assert.equal(countActiveWorkFilters({ ...baseFilters, workCenter: 'DMEC-89R', keyword: 'test' }), 2);
+});
+
+test('uses QMTXT header text mode for notification work references and KTEXT for maintenance orders / blank permits', () => {
+  assert.equal(
+    isNotificationHeaderTextMode({
+      referenceSource: 'NOTIFICATION',
+      selectionSource: 'NOTIFICATION',
+      isBlankPermit: false,
+      qmnum: '10002360',
+      aufnr: '',
+    }),
+    true
+  );
+  assert.equal(
+    isNotificationHeaderTextMode({
+      selectionSource: 'NOTIFICATION',
+      isBlankPermit: false,
+      qmnum: '10002360',
+      aufnr: '',
+    }),
+    true
+  );
+  assert.equal(
+    isNotificationHeaderTextMode({
+      referenceSource: 'ORDER',
+      selectionSource: 'ORDER',
+      isBlankPermit: false,
+      qmnum: '',
+      aufnr: '40001234',
+    }),
+    false
+  );
+  assert.equal(
+    isNotificationHeaderTextMode({
+      isBlankPermit: true,
+      qmnum: '',
+      aufnr: 'BLANK PERMIT',
+    }),
+    false
+  );
+  // Restored / manual notification state without workSelection object
+  assert.equal(
+    isNotificationHeaderTextMode({
+      isBlankPermit: false,
+      qmnum: '10002360',
+      aufnr: '',
+    }),
+    true
+  );
+
+  // Notification Qmtxt maps cleanly through toPermitReferenceFields and preparePermitCreate (capped at 40 chars)
+  const notifRow = {
+    ...fixture,
+    ReferenceId: '10002360',
+    ReferenceSource: 'NOTIFICATION',
+    WorkCategory: 'CORRECTIVE',
+    OrderNotifType: 'M2',
+    JobDescription: 'Breakdown notification short text exceeding 40 characters limit',
+  };
+  const notifFields = toPermitReferenceFields(notifRow);
+  assert.equal(notifFields.Qmtxt, notifRow.JobDescription);
+  assert.equal(notifFields.Ktext, '');
+
+  const preparedNotif = preparePermitCreate({
+    ...validPermit(),
+    Aufnr: notifFields.Aufnr,
+    Qmnum: notifFields.Qmnum,
+    Auart: notifFields.Auart,
+    Qmart: notifFields.Qmart,
+    Qmtxt: notifFields.Qmtxt,
+    QMTXT: 'should-be-stripped',
+    Ktext: notifFields.Ktext,
+    Werks: '1002',
+    CreatorComment: 'Notification work',
+  });
+  assert.equal(preparedNotif.Qmtxt.length, 40);
+  assert.equal(preparedNotif.Qmtxt, 'Breakdown notification short text exceed');
+  assert.equal(preparedNotif.QMTXT, undefined);
+  assert.equal(preparedNotif.Ktext, '');
+});
+
+test('User ID filtering builds safe SAP OData filter, matches permit user fields, and extracts distinct IDs', () => {
+  assert.equal(buildUserIdODataFilter('   '), undefined);
+  const odataClause = buildUserIdODataFilter("vertif-v'");
+  assert.ok(odataClause.includes("Ernam eq 'VERTIF-V'''"));
+  assert.ok(odataClause.includes("contains(Ernam,'VERTIF-V''')"));
+  assert.ok(odataClause.includes("contains(ApprovedBy,'vertif-v''')"));
+
+  const p1 = { Permit_No: 'PTW0000122', Ernam: 'VERTIF-V', PermitIssuer: 'Verti (VERTIF-V)', ApprovedBy: 'APPR_USER1', VerifiedBy: '', IssuedBy: '', Aenam: '' };
+  const p2 = { Permit_No: 'PTW0000121', Ernam: 'OTHER_USR', PermitIssuer: 'Other Issuer', ApprovedBy: 'VERTIF-V', VerifiedBy: '', IssuedBy: '', Aenam: '' };
+  const p3 = { Permit_No: 'PTW0000120', Ernam: 'SYS_USER', PermitIssuer: 'Sys Issuer', ApprovedBy: 'APPR2', VerifiedBy: '', IssuedBy: '', Aenam: '' };
+
+  assert.equal(matchesPermitUserIdFilter(p1, ''), true);
+  assert.equal(matchesPermitUserIdFilter(p1, 'vertif-v'), true);
+  assert.equal(matchesPermitUserIdFilter(p2, 'VERTIF-V'), true);
+  assert.equal(matchesPermitUserIdFilter(p3, 'VERTIF-V'), false);
+
+  const distinct = extractDistinctPermitUserIds([p2, p1, p3, { Ernam: 'SAP' }, { Ernam: 'vertif-v' }], 'vertif-v');
+  assert.deepEqual(distinct, ['VERTIF-V', 'OTHER_USR', 'SYS_USER']);
+
+  assert.equal(
+    countActiveRegisterFilters({
+      statusFilter: 'ALL',
+      categoryFilter: 'ALL',
+      levelFilter: 'ALL',
+      dateFrom: '',
+      dateTo: '',
+      userIdFilter: '',
+      search: '',
+      tableQuery: '',
+    }),
+    0
+  );
+  assert.equal(
+    countActiveRegisterFilters({
+      statusFilter: 'ISSU',
+      categoryFilter: 'HOT',
+      levelFilter: 'ALL',
+      dateFrom: '2026-11-23',
+      dateTo: '2026-11-30',
+      userIdFilter: 'VERTIF-V',
+      search: 'pump',
+      tableQuery: 'pump',
+    }),
+    5
+  );
+});
+
+
 

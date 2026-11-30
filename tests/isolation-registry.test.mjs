@@ -55,7 +55,14 @@ test('GasTest create posts valid payload to GasTest entity and propagates SAP er
   };
   const result=await gasTesterApi.create({PermitNo:'P1',TestSeq:'1',TestType:'INITIAL',TestedBy:'TEST_USER'});
   assert.equal(result.PermitNo,'P1');
-  assert.equal(calls,1);
+  assert.equal(result.SampleLevel, 'MID');
+  assert.match(result.CalibDate || '', /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(result.CalibDate, result.TestDate);
+  const autoBot=await gasTesterApi.create({PermitNo:'P1',TestSeq:'2',TestType:'PERIODIC',TestedBy:'TEST_USER',SampleLevel:'AUTO',CoVal:32344,H2sVal:434});
+  assert.equal(autoBot.SampleLevel, 'BOT');
+  const autoTop=await gasTesterApi.create({PermitNo:'P1',TestSeq:'3',TestType:'PERIODIC',TestedBy:'TEST_USER',LelPct:2.5,CoVal:400,H2sVal:0});
+  assert.equal(autoTop.SampleLevel, 'TOP');
+  assert.equal(calls,3);
   odataClient.post=async()=>{throw new Error('SAP POST failed');};
   await assert.rejects(()=>gasTesterApi.create({PermitNo:'P1',TestedBy:'TEST_USER'}),/SAP POST failed/);
  }finally{odataClient.post=original;}
@@ -441,5 +448,215 @@ test('isolationApi.fetchTemplates queries SAP with IsTemplate eq X filter', asyn
     isolationApi.clearCache();
   }
 });
+
+test('gasTesterApi optimizes list, listPendingPermits, getNextTestSeq and getPermitContext with OData fallback resilience', async () => {
+  const originalGet = odataClient.get;
+  const calls = [];
+  try {
+    // 1. list() with options retries without $top/$orderby when SAP Gateway returns 400
+    odataClient.get = async (url, config) => {
+      calls.push({ url, params: config?.params });
+      if (config?.params?.$orderby) {
+        const err = new Error('Property TestDate not sortable');
+        err.response = { status: 400 };
+        throw err;
+      }
+      return {
+        data: {
+          value: [
+            { PermitNo: 'PTW0000010', TestSeq: '2', TestDate: '2026-11-26', TestTime: '10:00:00', TesterSigned: 'Y' },
+            { PermitNo: 'PTW0000010', TestSeq: '1', TestDate: '2026-11-26', TestTime: '08:00:00', TesterSigned: 'Y' }
+          ]
+        }
+      };
+    };
+
+    const seqInfo = await gasTesterApi.getNextTestSeq('PTW0000010');
+    assert.equal(seqInfo.nextSeq, '3');
+    assert.equal(seqInfo.existingCount, 2);
+
+    const listRows = await gasTesterApi.list(undefined, undefined, { top: 250, orderBy: 'TestDate desc' });
+    assert.equal(listRows.length, 2);
+    assert.equal(listRows[0].TestSeq, '2');
+    assert.ok(calls.some((c) => c.params?.$orderby === 'TestDate desc'));
+    assert.ok(calls.some((c) => c.params && !c.params.$orderby));
+
+    // 1b. list() supports dateFrom / dateTo OData $filter and falls back cleanly to client-side date filter if SAP returns 400
+    calls.length = 0;
+    odataClient.get = async (url, config) => {
+      calls.push({ url, params: config?.params });
+      return {
+        data: {
+          value: [
+            { PermitNo: 'PTW0000010', TestSeq: '1', TestDate: '2026-11-26', TestTime: '08:00:00', TesterSigned: 'Y' }
+          ]
+        }
+      };
+    };
+    const rangedRows = await gasTesterApi.list(undefined, undefined, {
+      dateFrom: '2026-11-20',
+      dateTo: '2026-11-26',
+      top: 250,
+      orderBy: 'TestDate desc,TestTime desc'
+    });
+    assert.equal(rangedRows.length, 1);
+    assert.equal(calls[0].params.$filter, 'TestDate ge 2026-11-20 and TestDate le 2026-11-26');
+
+    calls.length = 0;
+    odataClient.get = async (url, config) => {
+      calls.push({ url, params: config?.params });
+      if (config?.params?.$filter?.includes('TestDate')) {
+        const err = new Error('TestDate filter unsupported');
+        err.response = { status: 400 };
+        throw err;
+      }
+      return {
+        data: {
+          value: [
+            { PermitNo: 'PTW0000010', TestSeq: '2', TestDate: '2026-11-26', TestTime: '10:00:00', TesterSigned: 'Y' },
+            { PermitNo: 'PTW0000010', TestSeq: '1', TestDate: '2026-11-01', TestTime: '08:00:00', TesterSigned: 'Y' }
+          ]
+        }
+      };
+    };
+    const fallbackRanged = await gasTesterApi.list(undefined, undefined, {
+      dateFrom: '2026-11-20',
+      dateTo: '2026-11-26'
+    });
+    assert.equal(fallbackRanged.length, 1);
+    assert.equal(fallbackRanged[0].TestSeq, '2');
+
+    // 2. listPendingPermits forwards signal, applies strict $filter + $select, and falls back gracefully on 400
+    calls.length = 0;
+    const ac = new AbortController();
+    odataClient.get = async (url, config) => {
+      calls.push({ url, config });
+      if (config?.params?.$select) {
+        const err = new Error('$select rejected by backend');
+        err.response = { status: 400 };
+        throw err;
+      }
+      return {
+        data: {
+          value: [
+            { Permit_No: 'PTW0000101', Status: 'INTD', GasTestRequired: 'X', PermitType: 'HOT', Erdat: '2026-11-26', Erzet: '09:00:00' },
+            { Permit_No: 'PTW0000102', Status: 'INTD', GasTestRequired: ' ', PermitType: 'COLD', Erdat: '2026-11-26', Erzet: '09:30:00' }
+          ]
+        }
+      };
+    };
+
+    const pending = await gasTesterApi.listPendingPermits('1002', ac.signal);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].Permit_No, 'PTW0000101');
+    assert.equal(calls[0].config.signal, ac.signal);
+    assert.match(calls[0].config.params.$filter, /GasTestRequired eq 'X'/);
+    assert.equal(calls[1].config.params.$filter, "Status eq 'INTD' and Werks eq '1002'");
+
+    // 3. getPermitContext returns lightweight PermitInfo for active permits with $select
+    odataClient.get = async (url, config) => {
+      calls.push({ url, config });
+      return {
+        data: {
+          Permit_No: 'PTW0000200',
+          Status: 'ACTV',
+          PermitType: 'HOT',
+          GasTestRequired: 'X',
+          GasTestFreqHr: '2',
+          AreaLoc: 'POL'
+        }
+      };
+    };
+    const ctx = await gasTesterApi.getPermitContext('ptw0000200');
+    assert.equal(ctx?.Permit_No, 'PTW0000200');
+    assert.equal(ctx?.Status, 'ACTV');
+  } finally {
+    odataClient.get = originalGet;
+  }
+});
+
+test('resolveSectionHIsolationData populates Section H from isolation approver headers and _Item signers', async () => {
+  const { build: esbuild } = await import('esbuild');
+  const compiledRes = await esbuild({
+    stdin: {
+      contents: `export { resolveSectionHIsolationData } from './src/features/permits/PermitAnnexPrintView';`,
+      resolveDir: process.cwd(),
+      loader: 'tsx'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+  const printMod = { exports: {} };
+  new Function('require', 'module', 'exports', compiledRes.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    printMod,
+    printMod.exports
+  );
+  const { resolveSectionHIsolationData } = printMod.exports;
+
+  // Case 1: Isolation certificate approved by Isolation Approver with mechanical item lacking item-level IsolatedBy
+  const resMechHeaderOnly = resolveSectionHIsolationData({
+    Permit_No: 'PTW0000122',
+    _Isolation: [
+      {
+        IsolationNo: 'ISO0000044',
+        ApprovedBy: 'VERTIF-V',
+        ApprovedDate: '2026-11-26',
+        ApprovedTime: '11:45:00',
+        _Item: [
+          { ItemNo: '0001', IsolType: 'MECH', IsolMethod: 'VALVE', IsolationPoint: 'Suction Valve V-101' }
+        ]
+      }
+    ]
+  });
+  assert.equal(resMechHeaderOnly.electrical.isSigned, false);
+  assert.equal(resMechHeaderOnly.other.isSigned, true);
+  assert.equal(resMechHeaderOnly.other.name, 'VERTIF-V');
+  assert.equal(resMechHeaderOnly.other.date, '2026-11-26');
+  assert.equal(resMechHeaderOnly.other.time, '11:45:00');
+
+  // Case 2: Combined electrical item + mechanical zero-energy confirmation
+  const resBoth = resolveSectionHIsolationData({
+    Permit_No: 'PTW0000123',
+    _Isolation: [
+      {
+        IsolationNo: 'ISO0000045',
+        ApprovedBy: 'APPR_USER',
+        ApprovedDate: '2026-11-26',
+        ApprovedTime: '09:30:00',
+        _Item: [
+          {
+            ItemNo: '0001',
+            IsolType: 'ELEC',
+            IsolMethod: 'BREAKER',
+            IsolationPoint: 'MCC Feeder B-12',
+            IsolatedBy: 'ELEC_TECH',
+            IsolatedAt: '2026-11-26T09:15:10'
+          },
+          {
+            ItemNo: '0002',
+            IsolType: 'MECH',
+            IsolMethod: 'BLIND',
+            IsolationPoint: 'Line Flange F-2',
+            ZeroEnergyBy: 'MECH_OP',
+            ZeroEnergyAt: '2026-11-26T09:20:05'
+          }
+        ]
+      }
+    ]
+  });
+  assert.equal(resBoth.electrical.isSigned, true);
+  assert.equal(resBoth.electrical.name, 'ELEC_TECH');
+  assert.equal(resBoth.electrical.date, '2026-11-26');
+  assert.equal(resBoth.electrical.time, '09:15:10');
+  assert.equal(resBoth.other.isSigned, true);
+  assert.equal(resBoth.other.name, 'MECH_OP');
+  assert.equal(resBoth.other.date, '2026-11-26');
+  assert.equal(resBoth.other.time, '09:20:05');
+});
+
 
 

@@ -5,6 +5,7 @@ import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/type
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitApproverApi } from '../../core/api/modules/permitApprover.api';
 import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk } from '../permits/RiskMatrix5x5Section';
 import { getTimeBand } from '../../core/ptw/approvalMatrix';
@@ -81,7 +82,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   onBack,
   initialPermitNo
 }) => {
-  const [plant, setPlant] = useState<string>(user?.plant || '1002');
+  const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('PENDING_ACCEPTANCE');
   const [dossierTab, setDossierTab] = useState<DossierTab>('clearance');
@@ -162,11 +163,12 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     targetPlant: string,
     signal?: AbortSignal,
     fFrom = dateFrom,
-    fTo = dateTo
+    fTo = dateTo,
+    forceRefresh = false
   ) => {
     if (!targetPlant?.trim()) return;
     try {
-      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, false, fFrom, fTo);
+      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, forceRefresh, fFrom, fTo);
       if (!signal?.aborted) {
         setPlantSummary(summary);
       }
@@ -299,7 +301,11 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   };
 
   // Load Specific Permit Deep Detail without blocking UI
-  const loadPermitDetail = async (permitNo: string, currentList: PermitInfoRecord[] = permits) => {
+  const loadPermitDetail = async (
+    permitNo: string,
+    currentList: PermitInfoRecord[] = permits,
+    forceRefresh = false
+  ) => {
     if (!permitNo?.trim()) return;
 
     // 1. Immediately provide basic dossier so user never sees a blank screen or stuck spinner
@@ -312,7 +318,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     setDetailSyncWarning(null);
 
     try {
-      const detail = await sitePermitApi.read(permitNo);
+      const detail = await sitePermitApi.read(permitNo, undefined, forceRefresh);
       setSelectedPermit(detail);
       setSapConnected(true);
     } catch (err: unknown) {
@@ -392,10 +398,10 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
         prev.map((p) => (p.Permit_No === selectedPermit.Permit_No ? { ...p, Status: 'ACCP' } : p))
       );
 
-      // Reload detail and list from SAP backend
-      await loadPermitDetail(selectedPermit.Permit_No);
+      // Force-refresh detail, list and summary bypassing all TTL caches
+      await loadPermitDetail(selectedPermit.Permit_No, permits, true);
       void loadPermits(offset, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-      void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+      void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to submit permit acceptance to SAP', {
         title: 'Acceptance Failed'
@@ -442,10 +448,10 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
         prev.map((p) => (p.Permit_No === selectedPermit.Permit_No ? { ...p, Status: 'REJT' } : p))
       );
 
-      // Reload detail and list from SAP backend
-      await loadPermitDetail(selectedPermit.Permit_No);
+      // Force-refresh detail, list and summary bypassing all TTL caches
+      await loadPermitDetail(selectedPermit.Permit_No, permits, true);
       void loadPermits(offset, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-      void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+      void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to reject permit in SAP', {
         title: 'Acceptor Rejection Failed'
@@ -629,8 +635,8 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* 1. Header Command Strip - Full Fluid Width */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 py-3.5 shadow-2xs">
-        <div className="w-full max-w-[1780px] 2xl:max-w-[1920px] mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <header className="sticky top-16 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 2xl:px-10 py-3.5 shadow-2xs">
+        <div className="w-full flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -688,10 +694,11 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                 onChange={(e) => setPlant(e.target.value)}
                 className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer"
               >
-                <option value="ALL">All Plants</option>
-                <option value="1002">1002 - Dahej Site</option>
-                <option value="1001">1001 - Head Office</option>
-                <option value="1003">1003 - Ranjitnagar</option>
+                {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -700,7 +707,8 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
               disabled={loadingList}
               onClick={() => {
                 void loadPermits(offset, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-                void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+                void loadPlantSummary(plant, undefined, dateFrom, dateTo, true);
+                if (selectedPermitNo) void loadPermitDetail(selectedPermitNo, permits, true);
               }}
               className="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 transition active:scale-95 disabled:opacity-50 flex items-center justify-center cursor-pointer"
               title="Refresh SAP Queue"
@@ -714,11 +722,12 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
       </header>
 
       {/* 2. Operational KPI Strip - Wide Fluid Grid */}
-      <section className="bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-3.5">
-        <div className="w-full max-w-[1780px] 2xl:max-w-[1920px] mx-auto grid grid-cols-2 md:grid-cols-4 gap-3.5">
-          <div
+      <section className="bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 2xl:px-10 py-3.5">
+        <div className="w-full grid grid-cols-2 md:grid-cols-4 gap-3.5">
+          <button
+            type="button"
             onClick={() => handleFilterChange('PENDING_ACCEPTANCE')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'PENDING_ACCEPTANCE'
                 ? 'bg-amber-50/90 border-amber-300 ring-2 ring-amber-400/25 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -731,16 +740,17 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
               <span className="material-symbols-outlined text-[20px] text-amber-600">pending_actions</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{pendingCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{pendingCount}</span>
               <span className="text-[10px] font-mono text-amber-700 font-bold bg-amber-100/80 px-1.5 py-0.5 rounded">
                 Status: APPR
               </span>
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => handleFilterChange('ACCEPTED')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'ACCEPTED'
                 ? 'bg-emerald-50/90 border-emerald-300 ring-2 ring-emerald-400/25 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -753,16 +763,17 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
               <span className="material-symbols-outlined text-[20px] text-emerald-600">task_alt</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{acceptedCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{acceptedCount}</span>
               <span className="text-[10px] font-mono text-emerald-700 font-bold bg-emerald-100/80 px-1.5 py-0.5 rounded">
                 Status: ACCP
               </span>
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => handleFilterChange('REJECTED')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'REJECTED'
                 ? 'bg-rose-50/90 border-rose-300 ring-2 ring-rose-400/25 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -775,16 +786,17 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
               <span className="material-symbols-outlined text-[20px] text-rose-600">cancel</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{rejectedCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{rejectedCount}</span>
               <span className="text-[10px] font-mono text-rose-700 font-bold bg-rose-100/80 px-1.5 py-0.5 rounded">
                 REJT / CANC
               </span>
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => handleFilterChange('ALL')}
-            className={`p-3.5 rounded-2xl border transition-all cursor-pointer ${
+            className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
               filterStatus === 'ALL'
                 ? 'bg-[#006398]/10 border-[#006398] ring-2 ring-[#006398]/20 shadow-xs'
                 : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
@@ -797,15 +809,15 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
               <span className="material-symbols-outlined text-[20px] text-[#006398]">folder_open</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-2xl font-black font-mono text-slate-900">{totalPlantCount}</span>
+              <span className="text-2xl font-black font-mono tabular-nums text-slate-900">{totalPlantCount}</span>
               <span className="text-[10px] text-slate-500 font-medium">Live Register</span>
             </div>
-          </div>
+          </button>
         </div>
       </section>
 
       {/* 3. Main Workspace - Responsive Balanced Fluid 12-Column Grid */}
-      <main className="w-full max-w-[1780px] 2xl:max-w-[1920px] mx-auto px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
+      <main className="w-full px-4 sm:px-6 lg:px-8 2xl:px-10 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
         {/* Left Column: Permit Filter & Queue List */}
         <section
           className={`lg:col-span-4 xl:col-span-3 2xl:col-span-3 space-y-3.5 ${
@@ -1148,7 +1160,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                   </div>
                   <button
                     type="button"
-                    onClick={() => void loadPermitDetail(selectedPermit.Permit_No)}
+                    onClick={() => void loadPermitDetail(selectedPermit.Permit_No, permits, true)}
                     className="px-3 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold font-mono text-[11px] transition shrink-0"
                   >
                     Retry Live Load

@@ -1,9 +1,10 @@
 import { gasTesterApi } from './gasTester.api';
 import { permitApproverApi } from './permitApprover.api';
 import { auditLogApi } from './auditLog.api';
+import { registerPermitCacheInvalidator } from './permitCacheInvalidator';
 import odataClient from '../odataClient';
 import { buildODataQuery, ODATA_ENTITIES, ODATA_ACTIONS, ODATA_NAV_PROPERTIES } from '../odataEndpoints';
-import { toSapPermitType } from '../../ptw/siteProcedure';
+import { toSapPermitType, validatePermitExtension } from '../../ptw/siteProcedure';
 import type {
   ApprovalRecord,
   AuditLogRecord,
@@ -17,6 +18,17 @@ export interface ShiftRenewalCreatePayload {
   NewValidToD: string;
   NewValidToT: string;
   Reason: string;
+}
+
+export interface ShiftRenewalPolicyContext {
+  primaryType?: string;
+  additionalTypes?: string[];
+  currentShift?: string;
+  validFromD?: string | null;
+  validFromT?: string | null;
+  currentValidToD?: string | null;
+  currentValidToT?: string | null;
+  dailyJsaReviewed?: boolean;
 }
 
 export interface PermitListResult extends Array<PermitInfoRecord> {
@@ -42,6 +54,17 @@ export interface PlantPermitSummary {
 
 const literal = (value: string) => value.replace(/'/g, "''");
 
+/**
+ * Builds an SAP OData V4 $filter clause matching a Permit Creator / Approver / Issuer User ID or name.
+ */
+export function buildUserIdODataFilter(rawUserId?: string): string | undefined {
+  const clean = (rawUserId || '').trim();
+  if (!clean) return undefined;
+  const escapedClean = literal(clean);
+  const escapedUpper = literal(clean.toUpperCase());
+  return `(Ernam eq '${escapedUpper}' or contains(Ernam,'${escapedUpper}') or contains(PermitIssuer,'${escapedClean}') or contains(VerifiedBy,'${escapedClean}') or contains(ApprovedBy,'${escapedClean}') or contains(IssuedBy,'${escapedClean}'))`;
+}
+
 // In-memory caches to reduce redundant SAP Gateway roundtrips on permit display page
 const permitDetailCache = new Map<string, { timestamp: number; data: PermitDeepInsertResponse }>();
 const plantSummaryCache = new Map<string, { timestamp: number; data: PlantPermitSummary }>();
@@ -66,6 +89,7 @@ export interface PermitListOptions {
   excludeClosed?: boolean;
   isTemplate?: boolean;
   directFilter?: string;
+  userId?: string;
 }
 
 export interface PermitCountOptions {
@@ -122,7 +146,8 @@ export const sitePermitApi = {
     selectArg?: string[],
     dateFromArg?: string,
     dateToArg?: string,
-    orderByArg?: string
+    orderByArg?: string,
+    userIdArg?: string
   ): Promise<PermitListResult> {
     const isOptionsObj = typeof plantOrOptions === 'object' && plantOrOptions !== null;
     const plant = isOptionsObj ? (plantOrOptions.plant || '') : (plantOrOptions || '');
@@ -140,12 +165,15 @@ export const sitePermitApi = {
     const excludeClosed = isOptionsObj ? plantOrOptions.excludeClosed : false;
     const isTemplate = isOptionsObj ? plantOrOptions.isTemplate : false;
     const directFilter = isOptionsObj ? plantOrOptions.directFilter : undefined;
+    const userId = isOptionsObj ? plantOrOptions.userId : userIdArg;
 
     const filters: string[] = [];
     if (isTemplate) filters.push("IsTemplate eq 'X'");
     if (directFilter?.trim()) filters.push(directFilter.trim());
     if (plant.trim() && plant.trim().toUpperCase() !== 'ALL') filters.push(`Werks eq '${literal(plant.trim())}'`);
     if (search.trim()) filters.push(`(contains(Permit_No,'${literal(search.trim())}') or contains(JobDesc,'${literal(search.trim())}'))`);
+    const userFilterClause = buildUserIdODataFilter(userId);
+    if (userFilterClause) filters.push(userFilterClause);
     if (type && type !== 'ALL') {
       if (type === 'CRITICAL' || type === 'HOT_CONF') {
         filters.push(`(PermitType eq 'HOT' or PermitType eq 'CONF' or PermitType eq 'CSE')`);
@@ -183,7 +211,7 @@ export const sitePermitApi = {
       } else if (status === 'ACCEPTED_ACTIVE') {
         filters.push(`(Status eq 'ACCP' or Status eq 'ISSU' or Status eq 'ACTV') and Status ne 'CLSD' and Status ne 'CLOS' and Status ne 'CANC'`);
       } else if (status === 'PENDING_CLEARANCE') {
-        filters.push(`(Status eq 'ACCP' or Status eq 'ISSU' or Status eq 'ISSD' or Status eq 'APPR')`);
+        filters.push(`Status eq 'ACCP'`);
       } else if (status === 'CLEARANCE_COMPLETED') {
         filters.push(`(Status eq 'ACTV' or Status eq 'ACCL' or Status eq 'AROP') and Status ne 'CLSD' and Status ne 'CLOS' and Status ne 'CANC'`);
       } else if (status === 'CLOS' || status === 'CLSD') {
@@ -350,7 +378,7 @@ export const sitePermitApi = {
         } else if (status === 'ACCEPTED_ACTIVE') {
           filters.push(`(Status eq 'ACCP' or Status eq 'ISSU' or Status eq 'ACTV') and Status ne 'CLSD' and Status ne 'CLOS' and Status ne 'CANC'`);
         } else if (status === 'PENDING_CLEARANCE') {
-          filters.push(`(Status eq 'ACCP' or Status eq 'ISSU' or Status eq 'ISSD' or Status eq 'APPR')`);
+          filters.push(`Status eq 'ACCP'`);
         } else if (status === 'CLEARANCE_COMPLETED') {
           filters.push(`(Status eq 'ACTV' or Status eq 'ACCL' or Status eq 'AROP') and Status ne 'CLSD' and Status ne 'CLOS' and Status ne 'CANC'`);
         } else if (status === 'CLOS' || status === 'CLSD') {
@@ -529,7 +557,7 @@ export const sitePermitApi = {
       intended: statusCounts.INTD,
       approved: statusCounts.APPR,
       accepted: statusCounts.ACCP,
-      pendingClearance: records.filter(p => p.Status === 'ACCP' || p.Status === 'ISSU' || p.Status === 'ISSD' || p.Status === 'APPR').length,
+      pendingClearance: statusCounts.ACCP,
       draft: statusCounts.CRTD,
       rejected: statusCounts.REJT,
       closed: statusCounts.CLOS,
@@ -571,7 +599,7 @@ export const sitePermitApi = {
       hasExpandedApprovals
         ? Promise.resolve(response.data._Approval!)
         : permitApproverApi.getApprovals(canonicalNo, signal).catch(() => []),
-      auditLogApi.getAuditLogs(canonicalNo, signal).catch(() => [])
+      auditLogApi.getAuditLogs(canonicalNo, signal, forceRefresh).catch(() => [])
     ]);
 
     const mergedApprovals = (approvals && approvals.length > 0)
@@ -800,7 +828,8 @@ export const sitePermitApi = {
    */
   async renewShift(
     permitNo: string,
-    payload: ShiftRenewalCreatePayload
+    payload: ShiftRenewalCreatePayload,
+    policyContext?: ShiftRenewalPolicyContext
   ): Promise<ShiftRenewalRecord> {
     if (!permitNo?.trim()) {
       throw new Error('Valid permit number is required for shift renewal.');
@@ -827,6 +856,24 @@ export const sitePermitApi = {
     }
 
     const normalizedTime = rawTime.length === 5 ? `${rawTime}:00` : rawTime;
+
+    if (policyContext) {
+      const policyError = validatePermitExtension({
+        primaryType: policyContext.primaryType,
+        additionalTypes: policyContext.additionalTypes,
+        currentShift: policyContext.currentShift,
+        validFromD: policyContext.validFromD,
+        validFromT: policyContext.validFromT,
+        currentValidToD: policyContext.currentValidToD,
+        currentValidToT: policyContext.currentValidToT,
+        newValidToD,
+        newValidToT: normalizedTime,
+        dailyJsaReviewed: policyContext.dailyJsaReviewed,
+      });
+      if (policyError) {
+        throw new Error(policyError);
+      }
+    }
     const cleanNo = permitNo.trim().replace(/^'|'$/g, '');
     const key = encodeURIComponent(literal(cleanNo)).replace(/'/g, '%27');
     const url = `${ODATA_ENTITIES.PERMIT_INFO}('${key}')/${ODATA_NAV_PROPERTIES.SHIFT_RENEWAL}`;
@@ -858,6 +905,16 @@ export const sitePermitApi = {
       const sapMsg = created?.SAP__Messages?.map((m) => m.message).filter(Boolean).join(' | ');
       throw new Error(sapMsg || 'SAP did not confirm the shift renewal.');
     }
+    this.invalidatePermitCache(cleanNo);
+    this.invalidatePlantSummaryCache();
+    this.invalidateCountCache();
     return created;
   }
 };
+
+// Automatically invalidate stale TTL caches whenever permitApproverApi / permitClosureApi executes any action
+registerPermitCacheInvalidator((permitNo) => {
+  sitePermitApi.invalidatePermitCache(permitNo);
+  sitePermitApi.invalidatePlantSummaryCache();
+  sitePermitApi.invalidateCountCache();
+});

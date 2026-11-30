@@ -12,7 +12,7 @@ new Function('require', 'module', 'exports', result.outputFiles[0].text)(createR
 const { emptySitePlan, sitePlanRows, preparePermitCreate, preparationsFor, PERMIT_CATEGORIES, approvalGuidance, sitePermitApi, gasTesterApi, auditLogApi, odataClient } = compiled.exports;
 const completePlan = () => ({
   ...emptySitePlan(),
-  nature: ['Welding / gas cutting'],
+  nature: ['Welding'],
   tools: ['Welding machine'],
   fields: {
     JSA1: 'JSA-001',
@@ -65,6 +65,14 @@ test('permit creation allows blank supervisor details and no crew with site proc
   assert.throws(() => preparePermitCreate({
     ...payload(), _Worker: [{ WorkerName: '', WorkerTypeCode: 'EMP', EmpId: 'W1' }]
   }), /Each worker needs/);
+  // Employee workers can be added without EmpId or PhoneNo
+  const empNoIdBody = preparePermitCreate({
+    ...payload(),
+    _Worker: [{ WorkerName: 'Ramesh Patel', WorkerTypeCode: 'EMP', EmpId: '', PhoneNo: '' }]
+  });
+  assert.equal(empNoIdBody._Worker[0].WorkerName, 'Ramesh Patel');
+  assert.equal(empNoIdBody._Worker[0].EmpId, '');
+  assert.equal(empNoIdBody._Worker[0].PhoneNo, '');
 });
 
 test('every procedure category and combined work fits the SAP creation schema without fabricated signatures', () => {
@@ -410,15 +418,17 @@ test('sitePermitApi.list generates backend Erdat date filter, $select projection
 
 test('nature of work and tools/equipment are serialized into SAP child tables _NATW and _Equipment with unique ItemNo keys', () => {
   const plan = completePlan();
-  plan.nature = ['Welding / gas cutting', 'Opening line / equipment'];
+  plan.nature = ['Welding', 'Gas cutting', 'Opening line', 'Opening equipment'];
   plan.tools = ['Welding machine', 'Gas cylinders / cutting set'];
   const body = preparePermitCreate(payload('HOT', plan));
 
   assert.ok(Array.isArray(body._NATW));
-  assert.equal(body._NATW.length, 2);
+  assert.equal(body._NATW.length, 4);
   assert.deepEqual(body._NATW, [
-    { ItemNo: '1', NatwCode: 'WELD', NatwDesc: 'Welding / gas cutting', OtherText: '' },
-    { ItemNo: '2', NatwCode: 'OPEN_LINE', NatwDesc: 'Opening line / equipment', OtherText: '' }
+    { ItemNo: '1', NatwCode: 'WELD', NatwDesc: 'Welding', OtherText: '' },
+    { ItemNo: '2', NatwCode: 'GAS_CUT', NatwDesc: 'Gas cutting', OtherText: '' },
+    { ItemNo: '3', NatwCode: 'OPEN_LINE', NatwDesc: 'Opening line', OtherText: '' },
+    { ItemNo: '4', NatwCode: 'OPEN_EQUIP', NatwDesc: 'Opening equipment', OtherText: '' }
   ]);
 
   assert.ok(Array.isArray(body._Equipment));
@@ -432,7 +442,7 @@ test('nature of work and tools/equipment are serialized into SAP child tables _N
   const explicitBody = preparePermitCreate({
     ...payload('HOT', completePlan()),
     _NATW: [
-      { NatwCode: 'WELD', NatwDesc: 'Welding / gas cutting', OtherText: 'Field pipe weld' }
+      { NatwCode: 'WELD', NatwDesc: 'Welding', OtherText: 'Field pipe weld' }
     ],
     _Equipment: [
       { EquipCode: 'WELD_MCH', EquipDesc: 'Welding machine', OtherText: 'Inverter 400A' }
@@ -448,7 +458,7 @@ test('nature of work and tools/equipment are serialized into SAP child tables _N
 
 test('other checkboxes in nature and tools capture user input into OtherText and _Safety', () => {
   const plan = completePlan();
-  plan.nature = ['Welding / gas cutting', 'Other'];
+  plan.nature = ['Welding', 'Other'];
   plan.tools = ['Welding machine', 'Other'];
   plan.fields.OTHER_NATURE = 'Refractory lining repair';
   plan.fields.OTHER_TOOLS = 'Special diamond wire cutter';
@@ -600,4 +610,25 @@ test('AuditLog is queried directly from standalone AuditLog entity set and sorte
     odataClient.get = original;
   }
 });
+
+test('Section D reference fields mapping to _Safety.ReferenceNo reject values over 30 characters with specific field identification', () => {
+  const plan = completePlan();
+  plan.fields.JSA1 = 'JSA-DOCUMENT-REFERENCE-EXCEEDING-30';
+  assert.throws(
+    () => preparePermitCreate(payload('HOT', plan)),
+    /Signed JSA document reference \(JSA1\) ReferenceNo must be at most 30 characters/
+  );
+
+  const drawPlan = completePlan();
+  drawPlan.fields.DRAW = 'ISO-DRAWING-REFERENCE-LONGER-THAN-30-CHARS';
+  assert.throws(
+    () => preparePermitCreate(payload('LINE', drawPlan)),
+    /Isolation drawing reference \(DRAW\) ReferenceNo must be at most 30 characters/
+  );
+
+  const okPlan = completePlan();
+  okPlan.fields.JSA1 = '123456789012345678901234567890'; // exactly 30 chars
+  assert.doesNotThrow(() => preparePermitCreate(payload('HOT', okPlan)));
+});
+
 

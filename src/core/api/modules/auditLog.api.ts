@@ -2,6 +2,7 @@ import odataClient from '../odataClient';
 import { ODATA_ENTITIES, buildODataQuery } from '../odataEndpoints';
 import type { AuditLogRecord } from '../../types/ptw.types';
 import type { ODataCollectionResponse } from '../../types/odata.types';
+import { registerPermitCacheInvalidator } from './permitCacheInvalidator';
 
 /**
  * SAP AuditLog API Service
@@ -331,9 +332,28 @@ class AuditLogApiService {
   public clearCache(): void {
     this.cache.clear();
   }
+
+  /**
+   * Clears cached audit logs for a specific permit so newly logged actions appear immediately.
+   */
+  public clearPermitCache(permitNo: string): void {
+    const cleanNo = permitNo.trim().replace(/^'|'$/g, '');
+    if (cleanNo) {
+      this.cache.delete(cleanNo);
+    }
+  }
 }
 
 export const auditLogApi = new AuditLogApiService();
+
+registerPermitCacheInvalidator((permitNo) => {
+  if (permitNo) {
+    auditLogApi.clearPermitCache(permitNo);
+  } else {
+    auditLogApi.clearCache();
+  }
+});
+
 
 /**
  * Categorization helpers to filter audit logs by ObjectId:

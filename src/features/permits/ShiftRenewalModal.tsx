@@ -4,6 +4,10 @@ import type { PermitDeepInsertResponse, PermitInfoRecord, ShiftRenewalRecord } f
 import type { SapConfigRecord } from '../../core/types/config.types';
 import { configApi, FALLBACK_CONFIG_DATA } from '../../core/api';
 import { sitePermitApi } from '../../core/api/modules/sitePermit.api';
+import {
+  getPermitExtensionPolicy,
+  validatePermitExtension,
+} from '../../core/ptw/siteProcedure';
 import { toast } from '../../shared/context/ToastContext';
 
 interface ShiftRenewalModalProps {
@@ -74,6 +78,7 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
   const [newValidToD, setNewValidToD] = useState<string>(getTodayYmd());
   const [newValidToT, setNewValidToT] = useState<string>('23:00:00');
   const [reason, setReason] = useState<string>('');
+  const [dailyJsaReviewed, setDailyJsaReviewed] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
 
@@ -84,14 +89,10 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
       .fetchShiftConfig()
       .then((records) => {
         if (!active || !records || records.length === 0) return;
-        const merged = new Map<string, SapConfigRecord>();
-        for (const item of DAHEJ_SHIFT_DEFAULTS) {
-          merged.set(item.Config_Code, item);
+        const ordered = records.filter((item) => Boolean(item.Config_Code));
+        if (ordered.length > 0) {
+          setShiftOptions(ordered);
         }
-        for (const item of records) {
-          if (item.Config_Code) merged.set(item.Config_Code, item);
-        }
-        setShiftOptions(Array.from(merged.values()));
       })
       .catch(() => {
         // Keep Dahej fallback shift list when config lookup is unavailable.
@@ -107,6 +108,7 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
     setNewValidToD((permit.ValidToD || getTodayYmd()).slice(0, 10));
     setNewValidToT(normalizeTimeToHms(permit.ValidToT));
     setReason('');
+    setDailyJsaReviewed(false);
     setFormError('');
   }, [isOpen, permit]);
 
@@ -126,6 +128,17 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
   const permitNo = permit.Permit_No;
   const baseValidToD = (permit.ValidToD || getTodayYmd()).slice(0, 10);
   const baseValidToT = normalizeTimeToHms(permit.ValidToT);
+
+  const rawWorkTypes = (permit as PermitDeepInsertResponse)?._WorkType;
+  const additionalTypes = Array.isArray(rawWorkTypes)
+    ? rawWorkTypes.map((w) => (w.WorkType || '').trim()).filter(Boolean)
+    : [];
+
+  const extensionPolicy = getPermitExtensionPolicy(
+    permit.PermitType,
+    additionalTypes,
+    permit.Shift
+  );
 
   const applyOffsetPreset = (minutes: number) => {
     const next = addMinutesYmdHms(baseValidToD, baseValidToT, minutes);
@@ -167,14 +180,39 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
       return;
     }
 
+    const policyContext = {
+      primaryType: permit.PermitType,
+      additionalTypes,
+      currentShift: permit.Shift,
+      validFromD: permit.ValidFromD,
+      validFromT: permit.ValidFromT,
+      currentValidToD: baseValidToD,
+      currentValidToT: baseValidToT,
+      dailyJsaReviewed: extensionPolicy.requiresDailyJsaConfirmation ? dailyJsaReviewed : undefined,
+    };
+
+    const policyError = validatePermitExtension({
+      ...policyContext,
+      newValidToD: trimmedDate,
+      newValidToT: trimmedTime,
+    });
+    if (policyError) {
+      setFormError(policyError);
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const record = await sitePermitApi.renewShift(permitNo, {
-        NewShift: trimmedShift,
-        NewValidToD: trimmedDate,
-        NewValidToT: trimmedTime,
-        Reason: trimmedReason
-      });
+      const record = await sitePermitApi.renewShift(
+        permitNo,
+        {
+          NewShift: trimmedShift,
+          NewValidToD: trimmedDate,
+          NewValidToT: trimmedTime,
+          Reason: trimmedReason
+        },
+        policyContext
+      );
       toast.success(
         `Permit ${permitNo} renewed (${record.RenewalNo ? `#${record.RenewalNo} · ` : ''}${record.Status || 'RENEWED'}) until ${record.NewValidToD} ${record.NewValidToT} (Shift ${record.NewShift}).`,
         { title: 'Shift Renewal Recorded' }
@@ -239,19 +277,31 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
             </div>
           </div>
 
+          {/* GFL SOP 3.8 / 3.8.1 Policy Notice */}
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-[11px] space-y-1 ${
+              extensionPolicy.policyClass === 'COLD_OR_HEIGHT'
+                ? 'border-sky-200 bg-sky-50/70 text-sky-950'
+                : 'border-amber-200 bg-amber-50/80 text-amber-950'
+            }`}
+          >
+            <div className="font-bold flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[15px]">gavel</span>
+              <span>{extensionPolicy.ruleSummary}</span>
+            </div>
+            <ul className="list-disc pl-5 text-[10px] opacity-90 space-y-0.5">
+              {extensionPolicy.shiftChangeRules.map((rule) => (
+                <li key={rule}>{rule}</li>
+              ))}
+            </ul>
+          </div>
+
           {/* Quick Extension Presets */}
           <div className="space-y-1.5">
             <span className="block text-[11px] font-semibold text-slate-600">
               Quick extension presets (from current end)
             </span>
             <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => applyOffsetPreset(15)}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
-              >
-                +15m
-              </button>
               <button
                 type="button"
                 onClick={() => applyOffsetPreset(60)}
@@ -268,6 +318,20 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => applyShiftPreset('A', '15:00:00')}
+                className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 transition-colors"
+              >
+                Shift A · 15:00
+              </button>
+              <button
+                type="button"
+                onClick={() => applyShiftPreset('G', '17:30:00')}
+                className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 transition-colors"
+              >
+                Shift G · 17:30
+              </button>
+              <button
+                type="button"
                 onClick={() => applyShiftPreset('B', '23:00:00')}
                 className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 transition-colors"
               >
@@ -275,11 +339,20 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => applyShiftPreset('C', '09:00:00')}
+                onClick={() => applyShiftPreset('C', '07:00:00')}
                 className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 font-mono text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 transition-colors"
               >
-                Shift C · 09:00
+                Shift C · 07:00
               </button>
+              {extensionPolicy.policyClass === 'COLD_OR_HEIGHT' && (
+                <button
+                  type="button"
+                  onClick={() => applyOffsetPreset(24 * 60)}
+                  className="rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-900 hover:bg-sky-100 transition-colors"
+                >
+                  +1 Day (Cold/Height)
+                </button>
+              )}
             </div>
           </div>
 
@@ -362,6 +435,23 @@ export const ShiftRenewalModal: React.FC<ShiftRenewalModalProps> = ({
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
             />
           </div>
+
+          {extensionPolicy.requiresDailyJsaConfirmation && (
+            <label className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-2.5 cursor-pointer text-[11px] text-sky-950">
+              <input
+                type="checkbox"
+                checked={dailyJsaReviewed}
+                onChange={(e) => {
+                  setDailyJsaReviewed(e.target.checked);
+                  setFormError('');
+                }}
+                className="mt-0.5 rounded border-sky-300 text-[#006398] focus:ring-[#006398] cursor-pointer"
+              />
+              <span>
+                <strong>Daily JSA &amp; Site Condition Check (SOP 3.8.1):</strong> Work conditions remain unchanged and the daily JSA has been reviewed &amp; signed (required for extending Cold / Height Work up to 7 days).
+              </span>
+            </label>
+          )}
 
           {formError && (
             <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">

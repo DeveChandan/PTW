@@ -17,8 +17,19 @@ const result = await build({
         extractTemplateFromPermit
       } from './src/features/permits/PermitCreateModule';
       export { preparePermitCreate } from './src/core/api/modules/permitCreate.validation';
-      export { sitePlanRows, SECTION_D_FIELD_CODES } from './src/core/ptw/siteProcedure';
+      export {
+        sitePlanRows,
+        SECTION_D_FIELD_CODES,
+        GFL_SITE_SHIFTS,
+        normalizeSapShiftCode,
+        findGflShiftByCode,
+        resolveShiftCodeForValidFromTime,
+        getPermitExtensionPolicy,
+        validatePermitExtension
+      } from './src/core/ptw/siteProcedure';
       export { sitePermitApi } from './src/core/api/modules/sitePermit.api';
+      export { configApi } from './src/core/api/modules/config.api';
+      export { odataClient } from './src/core/api/odataClient';
     `,
     resolveDir: process.cwd(),
     loader: 'tsx'
@@ -44,12 +55,20 @@ const {
   preparePermitCreate,
   sitePlanRows,
   SECTION_D_FIELD_CODES,
+  GFL_SITE_SHIFTS,
+  normalizeSapShiftCode,
+  findGflShiftByCode,
+  resolveShiftCodeForValidFromTime,
+  getPermitExtensionPolicy,
+  validatePermitExtension,
   BUILTIN_PERMIT_TEMPLATES,
   getUserTemplates,
   saveUserTemplate,
   deleteUserTemplate,
   extractTemplateFromPermit,
-  sitePermitApi
+  sitePermitApi,
+  configApi,
+  odataClient
 } = compiled.exports;
 
 test('Preset Helpers: getOffsetDateString and getNextDateStr calculate accurate dates including month/year boundaries', () => {
@@ -193,6 +212,233 @@ test('Validation Integration: Permits created with Day, Evening, and Night prese
       Shift: nightPreset.shiftCode
     });
   });
+
+  // 4. All 6 GFL shifts (G, A, B, C, Morning 12h, Evening 12h) generate SOP 3.8.1 compliant initial <=8h windows
+  assert.equal(GFL_SITE_SHIFTS.length, 6);
+  const aShift = computeShiftValidityPreset('A', '2099-05-10');
+  assert.equal(aShift.shiftCode, 'A');
+  assert.equal(aShift.validFromT, '07:00:00');
+  assert.equal(aShift.validToD, '2099-05-10');
+  assert.equal(aShift.validToT, '15:00:00');
+
+  const bShift = computeShiftValidityPreset('B', '2099-05-10');
+  assert.equal(bShift.shiftCode, 'B');
+  assert.equal(bShift.validFromT, '15:00:00');
+  assert.equal(bShift.validToD, '2099-05-10');
+  assert.equal(bShift.validToT, '23:00:00');
+
+  const cShift = computeShiftValidityPreset('C', '2099-05-10');
+  assert.equal(cShift.shiftCode, 'C');
+  assert.equal(cShift.validFromT, '23:00:00');
+  assert.equal(cShift.validToD, '2099-05-11');
+  assert.equal(cShift.validToT, '07:00:00');
+
+  const morning12h = computeShiftValidityPreset('MORNING', '2099-05-10');
+  assert.equal(morning12h.shiftCode, 'MORNING');
+  assert.equal(morning12h.validFromT, '08:00:00');
+  assert.equal(morning12h.validToD, '2099-05-10');
+  assert.equal(morning12h.validToT, '16:00:00');
+  assert.equal(morning12h.plannedShiftEnd, '2099-05-10T20:00');
+
+  const evening12h = computeShiftValidityPreset('EVENING_EXT', '2099-05-10');
+  assert.equal(evening12h.shiftCode, 'EVENING');
+  assert.equal(evening12h.validFromT, '20:00:00');
+  assert.equal(evening12h.validToD, '2099-05-11');
+  assert.equal(evening12h.validToT, '04:00:00');
+  assert.equal(evening12h.plannedShiftEnd, '2099-05-11T08:00');
+
+  for (const s of ['G', 'A', 'B', 'C', 'MORNING', 'EVENING_EXT']) {
+    const preset = computeShiftValidityPreset(s, '2099-05-10');
+    assert.doesNotThrow(() =>
+      preparePermitCreate({
+        ...basePayload(preset.plannedShiftEnd),
+        ValidFromD: preset.validFromD,
+        ValidFromT: preset.validFromT,
+        ValidToD: preset.validToD,
+        ValidToT: preset.validToT,
+        Shift: preset.shiftCode,
+      })
+    );
+  }
+});
+
+test('GFL SOP 3.8 & 3.8.1: Cold/Height Work allows 7-day extension with JSA check; High-Risk caps at 24h shift-by-shift', async () => {
+  const coldPolicy = getPermitExtensionPolicy('COLD', [], 'A');
+  assert.equal(coldPolicy.policyClass, 'COLD_OR_HEIGHT');
+  assert.equal(coldPolicy.maxTotalHours, 168);
+  assert.equal(coldPolicy.requiresDailyJsaConfirmation, true);
+  assert.ok(coldPolicy.shiftChangeRules.some((r) => r.includes('15:45')));
+
+  const heightPolicy = getPermitExtensionPolicy('W@H', ['COLD'], 'G');
+  assert.equal(heightPolicy.policyClass, 'COLD_OR_HEIGHT');
+  assert.ok(heightPolicy.shiftChangeRules.some((r) => r.includes('17:40')));
+
+  const combinedHighRiskPolicy = getPermitExtensionPolicy('HOT', ['COLD'], 'B');
+  assert.equal(combinedHighRiskPolicy.policyClass, 'HIGH_RISK');
+  assert.equal(combinedHighRiskPolicy.maxTotalHours, 24);
+  assert.equal(combinedHighRiskPolicy.maxStepHours, 8.5);
+
+  // Cold/Height missing daily JSA confirmation -> rejected
+  assert.match(
+    validatePermitExtension({
+      primaryType: 'COLD',
+      validFromD: '2099-05-10',
+      validFromT: '07:00:00',
+      currentValidToD: '2099-05-10',
+      currentValidToT: '15:00:00',
+      newValidToD: '2099-05-12',
+      newValidToT: '15:00:00',
+      dailyJsaReviewed: false,
+    }) || '',
+    /JSA/
+  );
+
+  // Cold/Height within 7 days + daily JSA reviewed -> allowed
+  assert.equal(
+    validatePermitExtension({
+      primaryType: 'COLD',
+      validFromD: '2099-05-10',
+      validFromT: '07:00:00',
+      currentValidToD: '2099-05-10',
+      currentValidToT: '15:00:00',
+      newValidToD: '2099-05-17',
+      newValidToT: '07:00:00',
+      dailyJsaReviewed: true,
+    }),
+    null
+  );
+
+  // Cold/Height beyond 7 days -> rejected
+  assert.match(
+    validatePermitExtension({
+      primaryType: 'W@H',
+      validFromD: '2099-05-10',
+      validFromT: '07:00:00',
+      currentValidToD: '2099-05-16',
+      currentValidToT: '07:00:00',
+      newValidToD: '2099-05-17',
+      newValidToT: '08:00:00',
+      dailyJsaReviewed: true,
+    }) || '',
+    /7 days/
+  );
+
+  // High-risk permit: single shift step (+6h, within 24h cumulative) -> allowed
+  assert.equal(
+    validatePermitExtension({
+      primaryType: 'HOT',
+      validFromD: '2099-05-10',
+      validFromT: '09:00:00',
+      currentValidToD: '2099-05-10',
+      currentValidToT: '17:00:00',
+      newValidToD: '2099-05-10',
+      newValidToT: '23:00:00',
+    }),
+    null
+  );
+
+  // High-risk permit: multi-shift jump (+14h at once) -> rejected
+  assert.match(
+    validatePermitExtension({
+      primaryType: 'HOT',
+      validFromD: '2099-05-10',
+      validFromT: '09:00:00',
+      currentValidToD: '2099-05-10',
+      currentValidToT: '17:00:00',
+      newValidToD: '2099-05-11',
+      newValidToT: '07:00:00',
+    }) || '',
+    /shift-by-shift/
+  );
+
+  // High-risk permit: total cumulative > 24h -> rejected
+  assert.match(
+    validatePermitExtension({
+      primaryType: 'CSE',
+      validFromD: '2099-05-10',
+      validFromT: '09:00:00',
+      currentValidToD: '2099-05-11',
+      currentValidToT: '07:00:00',
+      newValidToD: '2099-05-11',
+      newValidToT: '10:00:00',
+    }) || '',
+    /24 hours/
+  );
+
+  // API boundary rejects invalid policyContext without dispatching SAP POST
+  await assert.rejects(
+    () =>
+      sitePermitApi.renewShift(
+        'PTW0000125',
+        {
+          NewShift: 'G',
+          NewValidToD: '2099-05-11',
+          NewValidToT: '12:00:00',
+          Reason: 'Beyond 24h high risk limit',
+        },
+        {
+          primaryType: 'HOT',
+          validFromD: '2099-05-10',
+          validFromT: '09:00:00',
+          currentValidToD: '2099-05-11',
+          currentValidToT: '07:00:00',
+        }
+      ),
+    /24 hours/
+  );
+});
+
+test('Bidirectional Shift Sync: normalizes Section 2.4 codes and resolves Shift from ValidFromT', () => {
+  assert.equal(normalizeSapShiftCode('GENERAL'), 'G');
+  assert.equal(normalizeSapShiftCode('EXTENDED DAY'), 'MORNING');
+  assert.equal(normalizeSapShiftCode('EXTENDED NIGHT'), 'EVENING');
+  assert.equal(normalizeSapShiftCode('B'), 'B');
+
+  assert.equal(findGflShiftByCode('EXTENDED DAY')?.key, 'MORNING');
+  assert.equal(findGflShiftByCode('B')?.validFromT, '15:00:00');
+  assert.equal(findGflShiftByCode('C')?.crossesMidnight, true);
+
+  // Exact shift start boundaries switch cleanly
+  assert.equal(resolveShiftCodeForValidFromTime('07:00:00', 'G'), 'A');
+  assert.equal(resolveShiftCodeForValidFromTime('15:00:00', 'G'), 'B');
+  assert.equal(resolveShiftCodeForValidFromTime('23:00:00', 'B'), 'C');
+  assert.equal(resolveShiftCodeForValidFromTime('08:00:00', 'G'), 'MORNING');
+  assert.equal(resolveShiftCodeForValidFromTime('20:00:00', 'B'), 'EVENING');
+
+  // Mid-shift manual time preserves compatible active shift, or updates when crossing out
+  assert.equal(resolveShiftCodeForValidFromTime('10:15:00', 'G'), 'G');
+  assert.equal(resolveShiftCodeForValidFromTime('16:30:00', 'G'), 'G');
+  assert.equal(resolveShiftCodeForValidFromTime('18:00:00', 'G'), 'B');
+  assert.equal(resolveShiftCodeForValidFromTime('01:45:00', 'B'), 'C');
+});
+
+test('configApi.fetchShiftConfig queries Config?$filter=Config_Type eq \'SHIFT\'&$orderby=SortOrder asc', async () => {
+  const originalGet = odataClient.get;
+  let capturedUrl = '';
+  try {
+    odataClient.get = async (url) => {
+      capturedUrl = url;
+      return {
+        data: {
+          value: [
+            { Config_Type: 'SHIFT', Config_Code: 'G', Config_Desc: 'SHIFT GENERAL', Parent_Code: '', Active: 'X', SortOrder: 1 },
+            { Config_Type: 'SHIFT', Config_Code: 'A', Config_Desc: 'SHIFT A', Parent_Code: '', Active: 'X', SortOrder: 2 },
+            { Config_Type: 'SHIFT', Config_Code: 'B', Config_Desc: 'SHIFT B', Parent_Code: '', Active: 'X', SortOrder: 3 },
+          ],
+        },
+      };
+    };
+
+    const records = await configApi.fetchShiftConfig(true);
+    const decoded = decodeURIComponent(capturedUrl);
+    assert.equal(decoded, "Config?$filter=Config_Type eq 'SHIFT'&$orderby=SortOrder asc");
+    assert.deepEqual(
+      records.map((r) => r.Config_Code),
+      ['G', 'A', 'B']
+    );
+  } finally {
+    odataClient.get = originalGet;
+  }
 });
 
 test('Isolation Integration: Permit creation accepts linked IsolationNo and rejects invalid nested _Isolation payload', () => {
@@ -829,6 +1075,62 @@ test('KTEXT maintenance order short text is serialized into permit header and ca
   assert.equal(preparedLong.Ktext.length, 40);
   assert.equal(preparedLong.KTEXT, undefined, 'Invalid uppercase KTEXT property must not be sent to SAP');
 });
+
+test('extractTemplateFromPermit keeps empty checklist/preparation responses blank instead of defaulting to NO', () => {
+  const permitData = {
+    Permit_No: 'PTW0000888',
+    PermitType: 'COLD',
+    _Safety: [
+      { ItemCode: 'F001', ValueText: 'Prep 1', Response: '', Remarks: '' },
+      { ItemCode: 'F002', ValueText: 'Prep 2', Response: 'YES', Remarks: 'Verified' },
+      { ItemCode: 'S02', Category: 'GEN', ValueText: 'Custom unverified check', Response: '' }
+    ]
+  };
+  const extracted = extractTemplateFromPermit(permitData);
+  assert.equal(extracted.safetyChecks.F001?.response, '');
+  assert.equal(extracted.safetyChecks.F002?.response, 'YES');
+  assert.equal(extracted.safetyChecklist.length, 1);
+  assert.equal(extracted.safetyChecklist[0].Response, '');
+});
+
+test('extractTemplateFromPermit leaves plan fields blank when Remarks is empty or equals SAP ValueText label', () => {
+  const permitWithLabels = {
+    Permit_No: 'PTW0000777',
+    PermitType: 'CONF',
+    _Safety: [
+      { ItemCode: 'DRAW', ValueText: 'ISOLATION DRAWING REFERENCE', Remarks: '', ReferenceNo: '' },
+      { ItemCode: 'DEPT', ValueText: 'EXCAVATION DEPTH IN METRES', Remarks: '', ReferenceNo: '' },
+      { ItemCode: 'CHEM', ValueText: 'CHEMICALS / CONTENTS OF LINE OR EQUIPMENT (CHEMICALCONTENT)', Remarks: '', ReferenceNo: '' },
+      { ItemCode: 'RADP', ValueText: 'SUPPORTING RADIATION PERMIT REFERENCE', Remarks: 'SUPPORTING RADIATION PERMIT REFERENCE', ReferenceNo: '' }
+    ]
+  };
+  const extracted = extractTemplateFromPermit(permitWithLabels);
+  assert.equal(extracted.safetySitePlanFields.DRAW, undefined);
+  assert.equal(extracted.safetySitePlanFields.DEPT, undefined);
+  assert.equal(extracted.safetySitePlanFields.CHEM, undefined);
+  assert.equal(extracted.safetySitePlanFields.RADP, undefined);
+});
+
+test('extractTemplateFromPermit excludes PTW system rows (NOTE, FWAT, STBY, GREQ) from Custom Safety Inspection Checks', () => {
+  const permitWithSystemSafetyRows = {
+    Permit_No: 'PTW0000778',
+    PermitType: 'HOT',
+    _Safety: [
+      { Category: 'PTW', ItemCode: 'NOTE', ValueText: 'OTHER TOOLS / NATURE OF WORK AND PREPARATION NOTES', Response: 'NO' },
+      { Category: 'PTW', ItemCode: 'FWAT', ValueText: 'FIRE WATCH NAME AND CONTACT', Response: 'YES' },
+      { Category: 'PTW', ItemCode: 'STBY', ValueText: 'STANDBY PERSON NAME AND CONTACT', Response: 'NA' },
+      { Category: 'PTW', ItemCode: 'GREQ', ValueText: 'GAS TESTING REQUIRED', Response: 'NO' },
+      { Category: 'GEN', ItemCode: 'S01', ValueText: 'Verify area barricading', Response: 'YES' }
+    ]
+  };
+  const extracted = extractTemplateFromPermit(permitWithSystemSafetyRows);
+  assert.equal(extracted.safetyChecklist.length, 1);
+  assert.equal(extracted.safetyChecklist[0].ItemCode, 'S01');
+  assert.equal(extracted.safetyChecklist[0].Category, 'GEN');
+});
+
+
+
 
 
 

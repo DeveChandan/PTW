@@ -154,7 +154,7 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
     centerPct: number;
   } | null>(null);
 
-  const [activityDateRange, setActivityDateRange] = useState<string>('6 months');
+  const [activityDateRange, setActivityDateRange] = useState<string>('All Loaded');
   const [activityDateRangeOpen, setActivityDateRangeOpen] = useState<boolean>(false);
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -186,13 +186,15 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
   // Grand total count across all records
   const grandTotalCount = records.length;
 
-  // Turnaround Time (TAT) Analytics by Department & Process Step
+  // Turnaround Time (TAT) Analytics by Department & Process Step (evaluated strictly on measured records)
   const tatAnalytics = useMemo(() => {
     const permitRecs = records.filter((r) => r.category === 'permit');
+    const measuredPermitRecs = permitRecs.filter((r) => r.tat?.isMeasured);
     const depts = [...new Set(permitRecs.map((r) => r.department))].sort();
 
     const deptStats = depts.map((dept) => {
       const deptPermits = permitRecs.filter((r) => r.department === dept);
+      const deptMeasured = deptPermits.filter((r) => r.tat?.isMeasured);
       const avg = (fn: (r: ReportRecord) => number | undefined) => {
         const vals = deptPermits.map(fn).filter((v): v is number => typeof v === 'number');
         return vals.length > 0 ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
@@ -204,12 +206,12 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
       const closingMin = avg((r) => r.closingTatMin);
       const totalMin = avg((r) => r.totalTatMin);
 
-      const bottlenecks = deptPermits.filter(
+      const bottlenecks = deptMeasured.filter(
         (r) => r.tat?.bottleneckStepName && r.tat.bottleneckStepName !== 'none'
       ).length;
-      const complianceRate = Math.round(
-        ((deptPermits.length - bottlenecks) / Math.max(deptPermits.length, 1)) * 100
-      );
+      const complianceRate = deptMeasured.length > 0
+        ? Math.round(((deptMeasured.length - bottlenecks) / deptMeasured.length) * 100)
+        : 100;
 
       const primaryBottleneck =
         approvalMin > 120
@@ -225,6 +227,7 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
       return {
         department: dept,
         count: deptPermits.length,
+        measuredCount: deptMeasured.length,
         creationMin,
         approvalMin,
         workMin,
@@ -242,12 +245,12 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
       };
     });
 
-    // Overall Plant Step Overrun Counts
-    const creationOverruns = permitRecs.filter((r) => (r.creationTatMin || 0) > 30).length;
-    const approvalOverruns = permitRecs.filter((r) => (r.approvalTatMin || 0) > 120).length;
-    const workOverruns = permitRecs.filter((r) => (r.workTatMin || 0) > 480).length;
-    const closingOverruns = permitRecs.filter((r) => (r.closingTatMin || 0) > 45).length;
-    const fullyCompliant = permitRecs.filter(
+    // Overall Plant Step Overrun Counts over measured records
+    const creationOverruns = measuredPermitRecs.filter((r) => (r.creationTatMin || 0) > 30).length;
+    const approvalOverruns = measuredPermitRecs.filter((r) => (r.approvalTatMin || 0) > 120).length;
+    const workOverruns = measuredPermitRecs.filter((r) => (r.workTatMin || 0) > 480).length;
+    const closingOverruns = measuredPermitRecs.filter((r) => (r.closingTatMin || 0) > 45).length;
+    const fullyCompliant = measuredPermitRecs.filter(
       (r) => !r.tat?.bottleneckStepName || r.tat.bottleneckStepName === 'none'
     ).length;
 
@@ -258,6 +261,7 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
       workOverruns,
       closingOverruns,
       fullyCompliant,
+      measuredPermits: measuredPermitRecs.length,
       totalPermits: permitRecs.length,
     };
   }, [records]);
@@ -306,20 +310,20 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
   };
 
   const creationComplianceRate =
-    tatAnalytics.totalPermits > 0
-      ? Math.round((1 - tatAnalytics.creationOverruns / tatAnalytics.totalPermits) * 100)
+    tatAnalytics.measuredPermits > 0
+      ? Math.round((1 - tatAnalytics.creationOverruns / tatAnalytics.measuredPermits) * 100)
       : 100;
   const approvalComplianceRate =
-    tatAnalytics.totalPermits > 0
-      ? Math.round((1 - tatAnalytics.approvalOverruns / tatAnalytics.totalPermits) * 100)
+    tatAnalytics.measuredPermits > 0
+      ? Math.round((1 - tatAnalytics.approvalOverruns / tatAnalytics.measuredPermits) * 100)
       : 100;
   const closingComplianceRate =
-    tatAnalytics.totalPermits > 0
-      ? Math.round((1 - tatAnalytics.closingOverruns / tatAnalytics.totalPermits) * 100)
+    tatAnalytics.measuredPermits > 0
+      ? Math.round((1 - tatAnalytics.closingOverruns / tatAnalytics.measuredPermits) * 100)
       : 100;
   const overallComplianceRate =
-    tatAnalytics.totalPermits > 0
-      ? Math.round((tatAnalytics.fullyCompliant / tatAnalytics.totalPermits) * 100)
+    tatAnalytics.measuredPermits > 0
+      ? Math.round((tatAnalytics.fullyCompliant / tatAnalytics.measuredPermits) * 100)
       : 100;
 
   const bottleneckDeptsCount = tatAnalytics.deptStats.filter((d) => d.complianceRate < 100).length;
@@ -381,6 +385,7 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
   }, [filteredDepartments, deptSearchQuery, showAllDepts]);
 
   const activityDateRangeOptions = [
+    'All Loaded',
     'Last 7 days',
     'Last 10 days',
     'Last 15 days',
@@ -1364,15 +1369,17 @@ export const ReportAnalytics: React.FC<ReportAnalyticsProps> = ({ records }) => 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <span className="px-3 py-1.5 rounded-xl text-xs font-mono font-bold bg-blue-50 text-blue-900 border border-blue-200 flex items-center gap-1.5 shadow-2xs">
               <span className="h-2 w-2 rounded-full bg-blue-600 animate-pulse" />
-              {tatAnalytics.totalPermits} Active Permits Analyzed
+              {tatAnalytics.measuredPermits}/{tatAnalytics.totalPermits} Permits Measured
             </span>
             <span className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold border flex items-center gap-1.5 shadow-2xs ${
-              overallComplianceRate >= 80
+              tatAnalytics.measuredPermits === 0
+                ? 'bg-slate-100 text-slate-600 border-slate-200'
+                : overallComplianceRate >= 80
                 ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
                 : 'bg-amber-50 text-amber-900 border-amber-200'
             }`}>
               <span className="material-symbols-outlined text-[15px]">verified</span>
-              {overallComplianceRate}% Plant SLA Compliance
+              {tatAnalytics.measuredPermits > 0 ? `${overallComplianceRate}% Plant SLA Compliance` : 'Pending Audit Timestamps'}
             </span>
 
             {/* View Mode Switcher */}

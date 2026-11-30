@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { ModuleDefinition, ModuleId, MODULE_REGISTRY, SapUser } from '../../core/auth/sapAuthContext';
 import { PROCEDURE } from '../../core/ptw/siteProcedure';
+import { useNetworkStatus } from '../../shared/hooks/useNetworkStatus';
 
 interface ModuleLaunchpadProps {
   user: SapUser | null;
@@ -214,6 +215,7 @@ const MODULE_THEMES: Record<
 
 export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelectModule }) => {
   const [selectedDomain, setSelectedDomain] = useState<DomainCategory>('ALL');
+  const { isOnline } = useNetworkStatus();
   const unlockedIds = user?.unlockedModules || [];
 
   const authorizedModules = MODULE_REGISTRY.filter((mod) => unlockedIds.includes(mod.id));
@@ -286,7 +288,7 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
   }, [user, authorizedModules]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-6 animate-in fade-in duration-200 font-sans">
+    <div className="w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-6 animate-in fade-in duration-200 font-sans">
       {/* Top Welcome & Executive Command Bar */}
       <div className="relative overflow-hidden bg-white/95 border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04),0_8px_20px_-4px_rgba(0,99,152,0.06)] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         {/* Top subtle brand accent stripe */}
@@ -373,14 +375,30 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
 
           {/* Card 4: Safety Link */}
           <div className="bg-slate-50/80 hover:bg-slate-100/70 border border-slate-200/80 rounded-xl px-3.5 py-2 transition-all flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shadow-2xs shrink-0">
-              <span className="material-symbols-outlined text-[17px]">verified_user</span>
+            <div
+              className={`w-7 h-7 rounded-lg border flex items-center justify-center shadow-2xs shrink-0 ${
+                isOnline
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
+                  : 'bg-amber-50 border-amber-200 text-amber-600'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[17px]">
+                {isOnline ? 'verified_user' : 'cloud_off'}
+              </span>
             </div>
             <div className="min-w-0">
-              <span className="block text-[9px] uppercase text-slate-400 font-bold tracking-wider">Safety Link</span>
-              <span className="text-xs font-bold text-emerald-700 flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>NORMAL</span>
+              <span className="block text-[9px] uppercase text-slate-400 font-bold tracking-wider">SAP Link</span>
+              <span
+                className={`text-xs font-bold flex items-center gap-1.5 ${
+                  isOnline ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                  }`}
+                />
+                <span>{isOnline ? 'ONLINE' : 'OFFLINE'}</span>
               </span>
             </div>
           </div>
@@ -400,7 +418,7 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
         </div>
 
         {/* Domain Filter Chips with Depth */}
-        <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 font-sans text-xs">
           {[
             { id: 'ALL', label: 'All Modules' },
             { id: 'PERMITS', label: 'Permits & JSA' },
@@ -412,7 +430,7 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
               key={domain.id}
               type="button"
               onClick={() => setSelectedDomain(domain.id as DomainCategory)}
-              className={`px-3 py-1.5 rounded-xl font-bold transition-all ${
+              className={`px-3.5 py-1.5 rounded-xl font-semibold transition-all ${
                 selectedDomain === domain.id
                   ? 'bg-gradient-to-r from-[#006398] to-[#004f7a] text-white shadow-[0_2px_8px_rgba(0,99,152,0.25),inset_0_1px_0_rgba(255,255,255,0.25)]'
                   : 'bg-white/90 text-slate-600 border border-slate-200/80 hover:bg-slate-50 hover:border-slate-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
@@ -442,10 +460,11 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
           const domainInfo = MODULE_DOMAINS[mod.id];
 
           return (
-            <div
+            <button
               key={mod.id}
+              type="button"
               onClick={() => onSelectModule(mod.id)}
-              className={`group ${theme.cardBg} rounded-2xl border ${theme.cardBorder} p-5 ${theme.cardShadow} hover:-translate-y-1.5 transition-all duration-200 cursor-pointer flex flex-col justify-between relative overflow-hidden`}
+              className={`group text-left w-full ${theme.cardBg} rounded-2xl border ${theme.cardBorder} p-5 ${theme.cardShadow} hover:-translate-y-1.5 transition-all duration-200 cursor-pointer flex flex-col justify-between relative overflow-hidden`}
             >
               {/* Top Accent Gradient Stripe */}
               <div className={`absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r ${theme.accentGradient} opacity-90 group-hover:opacity-100 transition-opacity`}></div>
@@ -453,7 +472,7 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
               {/* Subtle ambient light aura */}
               <div className="absolute -top-12 -right-12 w-32 h-32 bg-white/40 rounded-full blur-2xl pointer-events-none group-hover:scale-125 transition-transform" />
 
-              <div className="relative z-10">
+              <div className="relative z-10 w-full">
                 {/* Top Row: Icon + Domain Tag */}
                 <div className="flex items-start justify-between mb-3.5">
                   <div
@@ -476,7 +495,7 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
               </div>
 
               {/* KPI Stat Box with Recessed Inset Tray */}
-              <div className="pt-3 border-t border-slate-200/60 relative z-10">
+              <div className="pt-3 border-t border-slate-200/60 relative z-10 w-full">
                 <div className="flex items-center justify-between font-mono mb-3 bg-white/70 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-slate-200/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)]">
                   <span className="text-[10px] uppercase text-slate-400 font-semibold">
                     {theme.kpiLabel}
@@ -485,14 +504,14 @@ export const ModuleLaunchpad: React.FC<ModuleLaunchpadProps> = ({ user, onSelect
                 </div>
 
                 {/* Launch CTA */}
-                <div className="w-full py-2.5 px-3.5 bg-white/90 group-hover:bg-[#006398] rounded-xl text-xs font-mono font-bold text-slate-700 group-hover:text-white border border-slate-200/80 group-hover:border-[#006398] transition-all duration-200 flex items-center justify-between shadow-xs group-hover:shadow-[0_4px_12px_rgba(0,99,152,0.25)]">
-                  <span>LAUNCH WORKSPACE</span>
+                <div className="w-full py-2.5 px-3.5 bg-white/90 group-hover:bg-[#006398] rounded-xl text-xs font-sans font-bold text-slate-700 group-hover:text-white border border-slate-200/80 group-hover:border-[#006398] transition-all duration-200 flex items-center justify-between shadow-xs group-hover:shadow-[0_4px_12px_rgba(0,99,152,0.25)]">
+                  <span>Open Workspace</span>
                   <span className="material-symbols-outlined text-[16px] group-hover:translate-x-1 transition-transform">
                     arrow_forward
                   </span>
                 </div>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>

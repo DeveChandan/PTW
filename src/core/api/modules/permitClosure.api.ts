@@ -2,6 +2,7 @@ import odataClient from '../odataClient';
 import { ODATA_ACTIONS, ODATA_ENTITIES } from '../odataEndpoints';
 import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../types/ptw.types';
 import { sitePermitApi } from './sitePermit.api';
+import { notifyPermitMutated } from './permitCacheInvalidator';
 
 const SAP_NAMESPACE = 'com.sap.gateway.srvd_a2x.zptw_services.v0001';
 
@@ -107,6 +108,26 @@ async function invokePermitInfoAction<T = any>(
   }
 }
 
+function finalizeClosureAction(
+  permitNo: string,
+  rawData: any,
+  defaults: Record<string, any>
+): Record<string, any> {
+  // Invalidate client-side caches so the next step and summary update immediately without page refresh
+  sitePermitApi.invalidatePermitCache(permitNo);
+  sitePermitApi.invalidatePlantSummaryCache();
+  sitePermitApi.invalidateCountCache();
+  notifyPermitMutated(permitNo);
+
+  const base = typeof rawData === 'object' && rawData !== null ? rawData : {};
+  return {
+    ...base,
+    ...defaults,
+    Permit_No: permitNo,
+    Status: base?.Status || defaults.Status
+  };
+}
+
 export const permitClosureApi = {
   /**
    * Step 1: Acceptor — confirm work completion
@@ -130,16 +151,16 @@ export const permitClosureApi = {
       params.etag
     );
 
-    // Invalidate client-side caches so the next step and summary update immediately without page refresh
-    sitePermitApi.invalidatePermitCache(cleanNo);
-    sitePermitApi.invalidatePlantSummaryCache();
-    sitePermitApi.invalidateCountCache();
+    const enrichedData = finalizeClosureAction(cleanNo, data, {
+      WorkCompleted: 'X',
+      Status: 'ACTV'
+    });
 
     return {
       success: true,
       permitNo: cleanNo,
-      newStatus: data?.Status || 'ACTV',
-      data,
+      newStatus: enrichedData.Status,
+      data: enrichedData,
       message: 'Work completion confirmed successfully in SAP. Site cleaned and ready for handover.'
     };
   },
@@ -171,16 +192,17 @@ export const permitClosureApi = {
       { headers }
     );
 
-    // Invalidate client-side caches so the next step and summary update immediately without page refresh
-    sitePermitApi.invalidatePermitCache(cleanNo);
-    sitePermitApi.invalidatePlantSummaryCache();
-    sitePermitApi.invalidateCountCache();
+    const enrichedData = finalizeClosureAction(cleanNo, response.data, {
+      PermitNo: cleanNo,
+      ClosedByAcceptor: 'X',
+      Status: 'ACCL'
+    });
 
     return {
       success: true,
       permitNo: cleanNo,
-      newStatus: response.data?.Status || 'ACCL',
-      data: response.data,
+      newStatus: enrichedData.Status,
+      data: enrichedData,
       message: 'Acceptor handover confirmed in SAP. Status updated to ACCL. Ready for Area Operator clearance.'
     };
   },
@@ -212,16 +234,17 @@ export const permitClosureApi = {
       { headers }
     );
 
-    // Invalidate client-side caches so the next step and summary update immediately without page refresh
-    sitePermitApi.invalidatePermitCache(cleanNo);
-    sitePermitApi.invalidatePlantSummaryCache();
-    sitePermitApi.invalidateCountCache();
+    const enrichedData = finalizeClosureAction(cleanNo, response.data, {
+      PermitNo: cleanNo,
+      ClosedByAreaOpp: 'X',
+      Status: 'AROP'
+    });
 
     return {
       success: true,
       permitNo: cleanNo,
-      newStatus: response.data?.Status || 'AROP',
-      data: response.data,
+      newStatus: enrichedData.Status,
+      data: enrichedData,
       message: 'Area checked and restored in SAP. Status updated to AROP. Ready for final Issuer closure.'
     };
   },
@@ -248,16 +271,15 @@ export const permitClosureApi = {
       params.etag
     );
 
-    // Invalidate client-side caches so the next step and summary update immediately without page refresh
-    sitePermitApi.invalidatePermitCache(cleanNo);
-    sitePermitApi.invalidatePlantSummaryCache();
-    sitePermitApi.invalidateCountCache();
+    const enrichedData = finalizeClosureAction(cleanNo, data, {
+      Status: 'CLSD'
+    });
 
     return {
       success: true,
       permitNo: cleanNo,
-      newStatus: data?.Status || 'CLSD',
-      data,
+      newStatus: enrichedData.Status,
+      data: enrichedData,
       message: 'Permit successfully closed and archived in SAP (CLSD).'
     };
   },

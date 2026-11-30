@@ -55,6 +55,44 @@ export interface AtmosphereAssessment {
 export const FALLBACK_GAS_TESTS: GasTestRecord[] = [];
 export const FALLBACK_PENDING_PERMITS: PermitInfoRecord[] = [];
 
+const PENDING_PERMIT_SELECT = [
+  'Permit_No',
+  'Status',
+  'PermitType',
+  'Werks',
+  'AreaLoc',
+  'JobDesc',
+  'ExecDept',
+  'GasTestRequired',
+  'GasTestFreqHr',
+  'Erdat',
+  'Erzet'
+] as const;
+
+export interface GasTestListOptions {
+  top?: number;
+  orderBy?: string;
+  select?: string[];
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: string };
+  return e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED';
+}
+
+function isODataQueryOptionUnsupported(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { response?: { status?: number }; status?: number; message?: string };
+  const status = e.response?.status ?? e.status;
+  if (status === 400 || status === 501) return true;
+  const msg = (e.message || '').toLowerCase();
+  return msg.includes('not supported') || msg.includes('property') || msg.includes('unknown');
+}
+
 class GasTesterApiService {
 
   /**
@@ -459,19 +497,97 @@ class GasTesterApiService {
   }
 
   /**
-   * Retrieves all atmospheric test logs across permits or filtered by PermitNo
+   * Retrieves atmospheric test logs across permits or filtered by PermitNo and/or TestDate range.
+   * Supports optional $top, $orderby, $select, and dateFrom/dateTo with automatic fallback if SAP rejects optional query options.
    * Endpoint: GasTest
    */
-  public async list(permitNo?: string, signal?: AbortSignal): Promise<GasTestRecord[]> {
-    const params: Record<string, string> = {};
-    if (permitNo?.trim()) {
-      params.$filter = `PermitNo eq '${permitNo.trim().replace(/'/g, "''")}'`;
+  public async list(
+    permitNo?: string,
+    signal?: AbortSignal,
+    options?: GasTestListOptions
+  ): Promise<GasTestRecord[]> {
+    const cleanDate = (val?: string) => (val && /^\d{4}-\d{2}-\d{2}$/.test(val.trim()) ? val.trim() : '');
+    const effFrom = cleanDate(options?.dateFrom);
+    const effTo = cleanDate(options?.dateTo);
+
+    const permitFilterOnly = permitNo?.trim()
+      ? `PermitNo eq '${permitNo.trim().replace(/'/g, "''")}'`
+      : '';
+
+    const fullFilters: string[] = [];
+    if (permitFilterOnly) fullFilters.push(permitFilterOnly);
+    if (effFrom && effTo) {
+      if (effFrom === effTo) {
+        fullFilters.push(`TestDate eq ${effFrom}`);
+      } else {
+        fullFilters.push(`TestDate ge ${effFrom} and TestDate le ${effTo}`);
+      }
+    } else if (effFrom) {
+      fullFilters.push(`TestDate ge ${effFrom}`);
+    } else if (effTo) {
+      fullFilters.push(`TestDate le ${effTo}`);
     }
-    const response = await odataClient.get<ODataCollectionResponse<GasTestRecord>>(ODATA_ENTITIES.GAS_TEST, { signal, params });
+
+    const baseParams: Record<string, string> = {};
+    if (permitFilterOnly) {
+      baseParams.$filter = permitFilterOnly;
+    }
+
+    const enhancedParams: Record<string, string> = {};
+    if (fullFilters.length > 0) {
+      enhancedParams.$filter = fullFilters.join(' and ');
+    }
+    if (options?.top && options.top > 0) {
+      enhancedParams.$top = String(options.top);
+    }
+    if (options?.orderBy?.trim()) {
+      enhancedParams.$orderby = options.orderBy.trim();
+    }
+    if (options?.select && options.select.length > 0) {
+      enhancedParams.$select = options.select.join(',');
+    }
+
+    const hasOptionalEnhancements =
+      Boolean(effFrom || effTo) ||
+      Boolean(options?.top && options.top > 0) ||
+      Boolean(options?.orderBy?.trim()) ||
+      Boolean(options?.select && options.select.length > 0);
+
+    let response;
+    let usedClientDateFallback = false;
+    try {
+      response = await odataClient.get<ODataCollectionResponse<GasTestRecord>>(ODATA_ENTITIES.GAS_TEST, {
+        signal,
+        params: enhancedParams
+      });
+    } catch (err) {
+      if (isAbortError(err, signal) || !hasOptionalEnhancements || !isODataQueryOptionUnsupported(err)) {
+        throw err;
+      }
+      // Retry with only PermitNo $filter if SAP Gateway rejects TestDate/$top/$orderby/$select
+      usedClientDateFallback = Boolean(effFrom || effTo);
+      response = await odataClient.get<ODataCollectionResponse<GasTestRecord>>(ODATA_ENTITIES.GAS_TEST, {
+        signal,
+        params: baseParams
+      });
+    }
+
     if (!Array.isArray(response.data?.value)) {
       throw new Error('SAP did not return gas test records.');
     }
-    return [...response.data.value].sort((a, b) => {
+
+    let records = [...response.data.value];
+    if (usedClientDateFallback && (effFrom || effTo)) {
+      records = records.filter((r) => {
+        const d = (r.TestDate || '').trim();
+        if (!d) return false;
+        if (effFrom && d < effFrom) return false;
+        if (effTo && d > effTo) return false;
+        return true;
+      });
+    }
+
+    return records.sort((a, b) => {
       const dtA = `${a.TestDate || ''} ${a.TestTime || ''}`;
       const dtB = `${b.TestDate || ''} ${b.TestTime || ''}`;
       if (dtA && dtB && dtA !== dtB) return dtB.localeCompare(dtA);
@@ -479,6 +595,55 @@ class GasTesterApiService {
       const seqB = parseInt(b.TestSeq, 10) || 0;
       return seqB - seqA;
     });
+  }
+
+  /**
+   * Computes the next TestSeq for a permit directly from live SAP GasTest records.
+   */
+  public async getNextTestSeq(
+    permitNo: string,
+    signal?: AbortSignal
+  ): Promise<{ nextSeq: string; existingCount: number; tests: GasTestRecord[] }> {
+    const cleanNo = permitNo.trim().toUpperCase();
+    if (!cleanNo) return { nextSeq: '1', existingCount: 0, tests: [] };
+    const tests = await this.list(cleanNo, signal);
+    const completed = tests.filter((t) => Boolean(t.TestDate && t.TesterSigned === 'Y'));
+    const source = completed.length > 0 ? completed : tests.filter((t) => Boolean(t.TestSeq));
+    const maxSeq = source.reduce((max, t) => Math.max(max, parseInt(t.TestSeq, 10) || 0), 0);
+    return {
+      nextSeq: String(maxSeq + 1),
+      existingCount: completed.length,
+      tests
+    };
+  }
+
+  /**
+   * Reads lightweight permit metadata for any permit status (INTD, ISSU, ACTV, etc.).
+   */
+  public async getPermitContext(permitNo: string, signal?: AbortSignal): Promise<PermitInfoRecord | null> {
+    const cleanNo = permitNo.trim().toUpperCase();
+    if (!cleanNo) return null;
+    const escapedKey = encodeURIComponent(cleanNo.replace(/'/g, "''")).replace(/'/g, '%27');
+    const entityPath = `${ODATA_ENTITIES.PERMIT_INFO}('${escapedKey}')`;
+    try {
+      const response = await odataClient.get<PermitInfoRecord>(entityPath, {
+        signal,
+        params: { $select: PENDING_PERMIT_SELECT.join(',') }
+      });
+      return response.data?.Permit_No ? response.data : null;
+    } catch (err) {
+      if (isAbortError(err, signal)) throw err;
+      if (isODataQueryOptionUnsupported(err)) {
+        try {
+          const fallbackResp = await odataClient.get<PermitInfoRecord>(entityPath, { signal });
+          return fallbackResp.data?.Permit_No ? fallbackResp.data : null;
+        } catch (fallbackErr) {
+          if (isAbortError(fallbackErr, signal)) throw fallbackErr;
+          return null;
+        }
+      }
+      return null;
+    }
   }
 
   public async read(permitNo: string, testSeq: string, signal?: AbortSignal): Promise<GasTestRecord | null> {
@@ -521,6 +686,18 @@ class GasTesterApiService {
       return defaultTime;
     };
 
+    const rawSampleLevel = (record.SampleLevel || '').trim().toUpperCase();
+    const resolvedSampleLevel =
+      rawSampleLevel && rawSampleLevel !== 'AUTO'
+        ? rawSampleLevel
+        : this.calibrateSamplingLevel({
+            o2: Number(record.O2Pct !== undefined ? record.O2Pct : 20.9),
+            lel: Number(record.LelPct || 0),
+            co2: Number(record.CoVal || 0),
+            h2s: Number(record.H2sVal || 0),
+            otherVal: Number(record.OtherVal || 0),
+          }).level;
+
     const payload: Omit<GasTestRecord, 'SAP__Messages'> = {
       PermitNo: record.PermitNo ? record.PermitNo.trim().toUpperCase() : '',
       TestSeq: String(record.TestSeq || '1').trim(),
@@ -528,12 +705,12 @@ class GasTesterApiService {
       TestDate: record.TestDate || defaultDate,
       TestTime: formatTime(record.TestTime),
       TestLocation: record.TestLocation?.trim() || '',
-      SampleLevel: record.SampleLevel?.trim() || 'MID',
+      SampleLevel: resolvedSampleLevel,
       TestedBy: requireTester(record.TestedBy),
       Cert: record.Cert?.trim() || '',
       MeterType: record.MeterType?.trim() || 'GAS_DETECTOR',
       MeterId: record.MeterId?.trim() || '',
-      CalibDate: record.CalibDate && /^\d{4}-\d{2}-\d{2}$/.test(record.CalibDate.trim()) ? record.CalibDate.trim() : null,
+      CalibDate: record.CalibDate && /^\d{4}-\d{2}-\d{2}$/.test(record.CalibDate.trim()) ? record.CalibDate.trim() : defaultDate,
       BumpTestOk: record.BumpTestOk === 'N' ? 'N' : (record.BumpTestOk || 'Y'),
       LelPct: Number(record.LelPct || 0),
       O2Pct: Number(record.O2Pct !== undefined ? record.O2Pct : 20.9),
@@ -629,38 +806,63 @@ class GasTesterApiService {
 
   /**
    * Retrieves permits in status INTD requiring gas testing (GasTestRequired = 'X' | 'Y')
-   * Endpoint: PermitInfo?$filter=Status eq 'INTD'
+   * Endpoint: PermitInfo?$filter=Status eq 'INTD' and (GasTestRequired eq 'X' or GasTestRequired eq 'Y')
    */
   public async listPendingPermits(plant?: string, signal?: AbortSignal): Promise<PermitInfoRecord[]> {
     const list: PermitInfoRecord[] = [];
+    const baseFilters: string[] = ["Status eq 'INTD'"];
+    if (plant?.trim() && plant.trim().toUpperCase() !== 'ALL') {
+      baseFilters.push(`Werks eq '${plant.trim().replace(/'/g, "''")}'`);
+    }
 
-    // 1. Query SAP Gateway OData V4 PermitInfo
+    const strictFilters = [
+      ...baseFilters,
+      "(GasTestRequired eq 'X' or GasTestRequired eq 'Y')"
+    ];
+
+    let response;
     try {
-      const filters: string[] = ["Status eq 'INTD'"];
-      if (plant?.trim() && plant.trim().toUpperCase() !== 'ALL') {
-        filters.push(`Werks eq '${plant.trim().replace(/'/g, "''")}'`);
-      }
-      const response = await odataClient.get<ODataCollectionResponse<PermitInfoRecord>>(
+      response = await odataClient.get<ODataCollectionResponse<PermitInfoRecord>>(
         ODATA_ENTITIES.PERMIT_INFO,
         {
           signal,
           params: {
-            $filter: filters.join(' and '),
-            $top: '50',
+            $filter: strictFilters.join(' and '),
+            $select: PENDING_PERMIT_SELECT.join(','),
+            $top: '100',
             $orderby: 'Erdat desc,Erzet desc,Permit_No desc'
           }
         }
       );
-      if (Array.isArray(response.data?.value)) {
-        response.data.value.forEach(p => {
-          const req = (p.GasTestRequired || '').toUpperCase();
-          if (req === 'X' || req === 'Y') {
-            list.push(p);
-          }
-        });
-      }
     } catch (err) {
-      console.warn('[GasTesterApi] Querying PermitInfo from SAP Gateway failed:', err);
+      if (isAbortError(err, signal)) {
+        throw err;
+      }
+      if (isODataQueryOptionUnsupported(err)) {
+        // Fallback when SAP Gateway rejects GasTestRequired filter or $select projection
+        response = await odataClient.get<ODataCollectionResponse<PermitInfoRecord>>(
+          ODATA_ENTITIES.PERMIT_INFO,
+          {
+            signal,
+            params: {
+              $filter: baseFilters.join(' and '),
+              $top: '50',
+              $orderby: 'Erdat desc,Erzet desc,Permit_No desc'
+            }
+          }
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    if (Array.isArray(response.data?.value)) {
+      response.data.value.forEach((p) => {
+        const req = (p.GasTestRequired || '').toUpperCase();
+        if (req === 'X' || req === 'Y') {
+          list.push(p);
+        }
+      });
     }
 
     // 2. Merge recent permits cached in localStorage (e.g. newly created during active session)
