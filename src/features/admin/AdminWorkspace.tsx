@@ -7,6 +7,7 @@ import type { SapConfigRecord } from '../../core/types/config.types';
 import {
   SapUserRoleRecord,
   PFCGUserRecord,
+  WorkCenterRecord,
   PTW_ROLE_CATALOG,
   getPtwRoleInfo
 } from '../../core/types/admin.types';
@@ -44,6 +45,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
   // Modals & Forms
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [newUserId, setNewUserId] = useState<string>('');
+  const [newFullName, setNewFullName] = useState<string>('');
+  const [newEmail, setNewEmail] = useState<string>('');
+  const [newPlant, setNewPlant] = useState<string>('');
+  const [newWorkCenter, setNewWorkCenter] = useState<string>('');
   const [newRole, setNewRole] = useState<string>('PTW_ADMIN');
   const [newIsActive, setNewIsActive] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -62,9 +67,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
   const [loadingPfcgUsers, setLoadingPfcgUsers] = useState<boolean>(false);
   const [pfcgError, setPfcgError] = useState<string | null>(null);
 
+  const [showWorkCenterF4Modal, setShowWorkCenterF4Modal] = useState<boolean>(false);
+  const [workCenterF4Target, setWorkCenterF4Target] = useState<'NEW' | 'EDIT'>('NEW');
+  const [workCenterF4Search, setWorkCenterF4Search] = useState<string>('');
+  const [workCenters, setWorkCenters] = useState<WorkCenterRecord[]>([]);
+  const [loadingWorkCenters, setLoadingWorkCenters] = useState<boolean>(false);
+  const [workCenterError, setWorkCenterError] = useState<string | null>(null);
+
   // Edit Role Assignment Modal State
   const [editTarget, setEditTarget] = useState<SapUserRoleRecord | null>(null);
   const [editUserId, setEditUserId] = useState<string>('');
+  const [editFullName, setEditFullName] = useState<string>('');
+  const [editEmail, setEditEmail] = useState<string>('');
+  const [editPlant, setEditPlant] = useState<string>('');
+  const [editWorkCenter, setEditWorkCenter] = useState<string>('');
   const [editRole, setEditRole] = useState<string>('PTW_APPR1');
   const [editIsActive, setEditIsActive] = useState<boolean>(true);
   const [isUpdating, setIsUpdating] = useState<boolean>(false);
@@ -92,6 +108,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       Boolean(editTarget) ||
       showRoleF4Modal ||
       showUserF4Modal ||
+      showWorkCenterF4Modal ||
       showDiagnostics ||
       Boolean(deleteTarget);
     if (!isAnyModalOpen) return;
@@ -100,6 +117,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       if (e.key === 'Escape') {
         if (showRoleF4Modal) setShowRoleF4Modal(false);
         else if (showUserF4Modal) setShowUserF4Modal(false);
+        else if (showWorkCenterF4Modal) setShowWorkCenterF4Modal(false);
         else if (showDiagnostics) setShowDiagnostics(false);
         else if (deleteTarget) setDeleteTarget(null);
         else if (editTarget) setEditTarget(null);
@@ -114,7 +132,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       document.body.style.overflow = originalOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showAddModal, editTarget, showRoleF4Modal, showUserF4Modal, showDiagnostics, deleteTarget]);
+  }, [showAddModal, editTarget, showRoleF4Modal, showUserF4Modal, showWorkCenterF4Modal, showDiagnostics, deleteTarget]);
 
   // Load user roles and dynamic config records
   const loadRoles = async (isManualRefresh = false) => {
@@ -168,6 +186,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
     }
   };
 
+  const loadWorkCenters = async (plant?: string) => {
+    setLoadingWorkCenters(true);
+    setWorkCenterError(null);
+    try {
+      const list = await adminApi.getWorkCenters(plant);
+      setWorkCenters(list);
+    } catch (err: any) {
+      setWorkCenterError(err?.message || 'Failed to load /WorkCenter from SAP Gateway.');
+      setWorkCenters([]);
+    } finally {
+      setLoadingWorkCenters(false);
+    }
+  };
+
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     loadRoles();
@@ -180,6 +212,29 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       loadPfcgUsers();
     }
   }, [showUserF4Modal]);
+
+  useEffect(() => {
+    if (showWorkCenterF4Modal && workCenters.length === 0 && !loadingWorkCenters) {
+      loadWorkCenters();
+    }
+  }, [showWorkCenterF4Modal]);
+
+  useEffect(() => {
+    if ((showAddModal || Boolean(editTarget)) && roleConfigs.length === 0 && !loadingConfigs) {
+      loadRoleConfigs(true);
+    }
+  }, [showAddModal, editTarget]);
+
+  const f4FilteredWorkCenters = useMemo(() => {
+    const q = workCenterF4Search.trim().toLowerCase();
+    if (!q) return workCenters;
+    return workCenters.filter(
+      (wc) =>
+        wc.Plant.toLowerCase().includes(q) ||
+        wc.WorkCenter.toLowerCase().includes(q) ||
+        wc.WorkCenterDescription.toLowerCase().includes(q)
+    );
+  }, [workCenters, workCenterF4Search]);
 
   // Compute live KPI metrics
   const stats: UserRoleStats = useMemo(() => {
@@ -305,12 +360,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       }
     }
 
-    // 2. Fallback to official SAP Config Table roles only (Config_Type in PTW_ROLE_CATALOG starting with PTW_)
+    // Use live SAP /Config records whenever available
+    if (list.length > 0) {
+      return list;
+    }
+
+    // 2. Offline fallback only when live SAP /Config returned no records (excluding deprecated roles)
+    const deprecatedFallbackCodes = new Set(['PTW_HOLD', 'PTW_ISO_REQ', 'PTW_SAFE']);
     for (const cat of PTW_ROLE_CATALOG) {
       if (!cat.configType || !cat.configType.startsWith('PTW_') || cat.configType === 'PTW_CATALOG') {
         continue; // Strictly omit any generic or non-config dummy roles
       }
       const code = cat.code.trim().toUpperCase();
+      if (deprecatedFallbackCodes.has(code)) continue;
       if (!seen.has(code)) {
         seen.add(code);
         list.push({
@@ -433,6 +495,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       return;
     }
 
+    const isAdminRole = ['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase());
+
+    if (!isAdminRole && !newPlant.trim()) {
+      toast.warning('Plant is mandatory for non-admin role assignment.', {
+        title: 'Missing Plant'
+      });
+      return;
+    }
+
+    if (!isAdminRole && !newWorkCenter.trim()) {
+      toast.warning('Work Center is mandatory for non-admin role assignment.', {
+        title: 'Missing Work Center'
+      });
+      return;
+    }
+
     // Split by comma, newline, or whitespace to support batch assignment
     const candidateUsers = Array.from(
       new Set(
@@ -455,10 +533,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
 
       for (const targetUser of candidateUsers) {
         try {
+          const matchedUser = enterpriseUsers.find((u) => u.sapUser === targetUser);
+          const resolvedFullName =
+            candidateUsers.length === 1
+              ? newFullName.trim() || matchedUser?.fullName || ''
+              : matchedUser?.fullName || newFullName.trim();
+          const resolvedEmail =
+            candidateUsers.length === 1
+              ? newEmail.trim() || matchedUser?.email || ''
+              : matchedUser?.email || newEmail.trim();
           const created = await adminApi.createUserRole({
             SAP_USER: targetUser,
             PTW_ROLE: newRole,
-            ACTIVE: newIsActive
+            Full_Name: resolvedFullName,
+            Email: resolvedEmail,
+            ACTIVE: newIsActive,
+            PLANT: newPlant,
+            WORKCENTER: newWorkCenter,
           });
           createdRecords.push(created);
         } catch (err: any) {
@@ -495,6 +586,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       if (createdRecords.length > 0) {
         setShowAddModal(false);
         setNewUserId('');
+        setNewFullName('');
+        setNewEmail('');
+        setNewPlant('');
+        setNewWorkCenter('');
         setNewRole('PTW_ADMIN');
         setNewIsActive(true);
       }
@@ -511,6 +606,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
   const handleOpenEdit = (record: SapUserRoleRecord) => {
     setEditTarget(record);
     setEditUserId(record.SAP_USER);
+    setEditFullName(record.Full_Name || '');
+    setEditEmail(record.Email || '');
+    setEditPlant(record.PLANT || '');
+    setEditWorkCenter(record.WORKCENTER || '');
     setEditRole(record.PTW_ROLE);
     setEditIsActive(Boolean(record.ACTIVE));
     setShowEditPayloadDetails(false);
@@ -538,10 +637,31 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
       return;
     }
 
+    const cleanFullName = editFullName.trim();
+    const cleanEmail = editEmail.trim();
+    const cleanPlant = editPlant.trim().toUpperCase();
+    const cleanWorkCenter = editWorkCenter.trim().toUpperCase();
+
+    const isEditAdminRole = ['PTW_ADMIN', 'ZPTW_ADMIN'].includes(cleanRole);
+
+    if (!isEditAdminRole && !cleanPlant) {
+      toast.warning('Plant is mandatory for non-admin role assignment.', { title: 'Missing Plant' });
+      return;
+    }
+
+    if (!isEditAdminRole && !cleanWorkCenter) {
+      toast.warning('Work Center is mandatory for non-admin role assignment.', { title: 'Missing Work Center' });
+      return;
+    }
+
     const noChanges =
       cleanUser === editTarget.SAP_USER &&
       cleanRole === editTarget.PTW_ROLE &&
-      editIsActive === editTarget.ACTIVE;
+      editIsActive === editTarget.ACTIVE &&
+      cleanFullName === (editTarget.Full_Name || '').trim() &&
+      cleanEmail === (editTarget.Email || '').trim() &&
+      cleanPlant === (editTarget.PLANT || '').trim().toUpperCase() &&
+      cleanWorkCenter === (editTarget.WORKCENTER || '').trim().toUpperCase();
 
     if (noChanges) {
       toast.info('No changes detected for this user role assignment');
@@ -568,7 +688,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
     try {
       const updated = await adminApi.updateUserRole(
         { SAP_USER: editTarget.SAP_USER, PTW_ROLE: editTarget.PTW_ROLE },
-        { SAP_USER: cleanUser, PTW_ROLE: cleanRole, ACTIVE: editIsActive }
+        {
+          SAP_USER: cleanUser,
+          PTW_ROLE: cleanRole,
+          Full_Name: cleanFullName,
+          Email: cleanEmail,
+          ACTIVE: editIsActive,
+          PLANT: cleanPlant,
+          WORKCENTER: cleanWorkCenter,
+        }
       );
 
       setUserRoles((prev) => {
@@ -1165,6 +1293,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                   </div>
                 </th>
                 <th className="py-3.5 px-4 hidden sm:table-cell">Authorization Scope (Config)</th>
+                <th className="py-3.5 px-4 hidden md:table-cell">Plant / Work Center</th>
                 <th
                   onClick={() => handleSort('ACTIVE')}
                   className="py-3.5 px-4 cursor-pointer hover:bg-slate-200/60 transition-colors"
@@ -1202,14 +1331,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
             <tbody className="divide-y divide-slate-100 text-xs font-mono">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-14 text-center text-slate-400">
+                  <td colSpan={8} className="py-14 text-center text-slate-400">
                     <div className="w-7 h-7 border-2 border-rose-600 border-t-transparent rounded-full animate-spin mx-auto mb-2.5"></div>
                     <span className="font-mono text-xs">Querying /UserRole from SAP Gateway...</span>
                   </td>
                 </tr>
               ) : sortedRoles.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-14 text-center text-slate-500">
+                  <td colSpan={8} className="py-14 text-center text-slate-500">
                     <div className="w-12 h-12 rounded-2xl bg-slate-50 border border-slate-200 text-slate-400 flex items-center justify-center mx-auto mb-3">
                       <span className="material-symbols-outlined text-2xl">person_search</span>
                     </div>
@@ -1249,12 +1378,19 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-slate-700 to-slate-900 text-white font-bold text-xs flex items-center justify-center shadow-xs shrink-0 font-mono">
                             {roleRec.SAP_USER.slice(0, 2).toUpperCase()}
                           </div>
-                          <div className="font-bold text-slate-900 flex items-center gap-1.5 text-xs">
-                            <span className="font-mono tracking-tight">{roleRec.SAP_USER}</span>
-                            {isCurrentUser && (
-                              <span className="text-[10px] bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.2 rounded-full font-bold">
-                                You
-                              </span>
+                          <div>
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5 text-xs">
+                              <span className="font-mono tracking-tight">{roleRec.SAP_USER}</span>
+                              {isCurrentUser && (
+                                <span className="text-[10px] bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.2 rounded-full font-bold">
+                                  You
+                                </span>
+                              )}
+                            </div>
+                            {(roleRec.Full_Name || roleRec.Email) && (
+                              <div className="text-[11px] font-sans text-slate-500 truncate max-w-[200px]" title={`${roleRec.Full_Name || ''} ${roleRec.Email ? `(${roleRec.Email})` : ''}`}>
+                                {roleRec.Full_Name || roleRec.Email}
+                              </div>
                             )}
                           </div>
                         </div>
@@ -1278,6 +1414,26 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                         <div className="text-[11px] text-slate-400 truncate max-w-xs font-sans">
                           {roleMeta.description}
                         </div>
+                      </td>
+
+                      {/* Plant / Work Center */}
+                      <td className="py-3 px-4 hidden md:table-cell text-xs">
+                        {roleRec.PLANT || roleRec.WORKCENTER ? (
+                          <div className="flex flex-col gap-0.5">
+                            {roleRec.PLANT && (
+                              <span className="font-mono font-bold text-slate-800">
+                                Plant: {roleRec.PLANT}
+                              </span>
+                            )}
+                            {roleRec.WORKCENTER && (
+                              <span className="font-mono text-[11px] text-slate-600">
+                                WC: {roleRec.WORKCENTER}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 italic">—</span>
+                        )}
                       </td>
 
                       {/* Status Toggle */}
@@ -1694,6 +1850,75 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                 </div>
               </div>
 
+              {/* Section 3B: User Details & Work Center Assignment */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Full Name <span className="text-[10px] font-normal text-slate-400">(Max 40 chars)</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    placeholder="Auto-filled from F4 (max 40 chars)"
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value.slice(0, 40))}
+                    className="w-full px-3 py-2 text-xs font-sans bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 text-slate-900"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="Auto-filled from F4 or enter email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-sans bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 text-slate-900"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Plant {!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase()) && <span className="text-rose-500">*</span>}
+                  </label>
+                  <input
+                    type="text"
+                    required={!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase())}
+                    placeholder={['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase()) ? 'Optional for PTW_ADMIN (e.g. 1000)' : 'e.g. 1000'}
+                    value={newPlant}
+                    onChange={(e) => setNewPlant(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 text-slate-900 uppercase"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Work Center {!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase()) && <span className="text-rose-500">*</span>}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      required={!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase())}
+                      placeholder={['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase()) ? 'Optional for PTW_ADMIN' : 'e.g. DMEC-TF3'}
+                      value={newWorkCenter}
+                      onChange={(e) => setNewWorkCenter(e.target.value.toUpperCase())}
+                      className="w-full pl-3 pr-24 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 text-slate-900 uppercase"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkCenterF4Target('NEW');
+                        setShowWorkCenterF4Modal(true);
+                      }}
+                      className="absolute right-1 top-1 bottom-1 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[11px] font-mono font-bold flex items-center gap-1 transition-colors"
+                      title="Browse SAP Work Centers (F4)"
+                    >
+                      <span className="material-symbols-outlined text-[13px] text-rose-600">factory</span>
+                      <span>F4</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {/* Section 4: Collapsible Technical OData Details (Clean & Non-Intrusive) */}
               <div className="border border-slate-200/80 rounded-xl overflow-hidden bg-white">
                 <button
@@ -1718,15 +1943,26 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                     <pre className="overflow-x-auto text-[10px]">
                       {JSON.stringify(
                         parsedInputUsers.length > 1
-                          ? parsedInputUsers.map((u) => ({
-                              SAP_USER: u,
-                              PTW_ROLE: newRole,
-                              ACTIVE: newIsActive ? 'X' : ''
-                            }))
+                          ? parsedInputUsers.map((u) => {
+                              const matched = enterpriseUsers.find((eu) => eu.sapUser === u);
+                              return {
+                                SAP_USER: u,
+                                PTW_ROLE: newRole,
+                                Full_Name: matched?.fullName || newFullName.trim(),
+                                Email: matched?.email || newEmail.trim(),
+                                ACTIVE: newIsActive ? 'X' : '',
+                                PLANT: newPlant.trim().toUpperCase(),
+                                WORKCENTER: newWorkCenter.trim().toUpperCase()
+                              };
+                            })
                           : {
                               SAP_USER: parsedInputUsers[0] || 'SAP_USER',
                               PTW_ROLE: newRole,
-                              ACTIVE: newIsActive ? 'X' : ''
+                              Full_Name: newFullName.trim(),
+                              Email: newEmail.trim(),
+                              ACTIVE: newIsActive ? 'X' : '',
+                              PLANT: newPlant.trim().toUpperCase(),
+                              WORKCENTER: newWorkCenter.trim().toUpperCase()
                             },
                         null,
                         2
@@ -1755,7 +1991,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                 <button
                   type="button"
                   onClick={handleCreateRole}
-                  disabled={isSubmitting || parsedInputUsers.length === 0}
+                  disabled={
+                    isSubmitting ||
+                    parsedInputUsers.length === 0 ||
+                    (!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(newRole.trim().toUpperCase()) &&
+                      (!newPlant.trim() || !newWorkCenter.trim()))
+                  }
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white text-xs font-mono font-bold shadow-sm shadow-rose-600/30 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
                   {isSubmitting ? (
@@ -2030,6 +2271,75 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                 )}
               </div>
 
+              {/* Section 4B: User Details & Work Center */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Full Name <span className="text-[10px] font-normal text-slate-400">(Max 40 chars)</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    placeholder="Enter full name (max 40 chars)"
+                    value={editFullName}
+                    onChange={(e) => setEditFullName(e.target.value.slice(0, 40))}
+                    className="w-full px-3 py-2 text-xs font-sans bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006398]/20 focus:border-[#006398] text-slate-900"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="Enter email"
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-sans bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006398]/20 focus:border-[#006398] text-slate-900"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Plant {!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(editRole.trim().toUpperCase()) && <span className="text-rose-500">*</span>}
+                  </label>
+                  <input
+                    type="text"
+                    required={!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(editRole.trim().toUpperCase())}
+                    placeholder={['PTW_ADMIN', 'ZPTW_ADMIN'].includes(editRole.trim().toUpperCase()) ? 'Optional for PTW_ADMIN (e.g. 1000)' : 'e.g. 1000'}
+                    value={editPlant}
+                    onChange={(e) => setEditPlant(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006398]/20 focus:border-[#006398] text-slate-900 uppercase"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-mono font-bold text-slate-700 uppercase">
+                    Work Center {!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(editRole.trim().toUpperCase()) && <span className="text-rose-500">*</span>}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      required={!['PTW_ADMIN', 'ZPTW_ADMIN'].includes(editRole.trim().toUpperCase())}
+                      placeholder={['PTW_ADMIN', 'ZPTW_ADMIN'].includes(editRole.trim().toUpperCase()) ? 'Optional for PTW_ADMIN' : 'e.g. DMEC-TF3'}
+                      value={editWorkCenter}
+                      onChange={(e) => setEditWorkCenter(e.target.value.toUpperCase())}
+                      className="w-full pl-3 pr-16 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006398]/20 focus:border-[#006398] text-slate-900 uppercase"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWorkCenterF4Target('EDIT');
+                        setShowWorkCenterF4Modal(true);
+                      }}
+                      className="absolute right-1 top-1 bottom-1 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[11px] font-mono font-bold flex items-center gap-1 transition-colors"
+                      title="Browse SAP Work Centers (F4)"
+                    >
+                      <span className="material-symbols-outlined text-[13px] text-[#006398]">factory</span>
+                      <span>F4</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {/* Section 5: Technical OData Payload Accordion */}
               <div className="pt-0.5">
                 <button
@@ -2050,7 +2360,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
 {
   "SAP_USER": "${editUserId}",
   "PTW_ROLE": "${editRole}",
-  "ACTIVE": "${editIsActive ? 'X' : ''}"
+  "Full_Name": "${editFullName.trim()}",
+  "Email": "${editEmail.trim()}",
+  "ACTIVE": "${editIsActive ? 'X' : ''}",
+  "PLANT": "${editPlant.trim().toUpperCase()}",
+  "WORKCENTER": "${editWorkCenter.trim().toUpperCase()}"
 }`}
                     </pre>
                   </div>
@@ -2169,10 +2483,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                   <option value="PTW_AREA_ROLE">PTW_AREA_ROLE (Area Operators)</option>
                   <option value="PTW_AREA_OPP_ROLE">PTW_AREA_OPP_ROLE (Area Operators)</option>
                   <option value="PTW_GASTESTER_ROLE">PTW_GASTESTER_ROLE (Gas Testers)</option>
-                  <option value="PTW_HOLDER_ROLE">PTW_HOLDER_ROLE (Holders)</option>
-                  <option value="PTW_ISOLATION_ROLE">PTW_ISOLATION_ROLE (Isolation Requestors)</option>
                   <option value="PTW_ISSUER_ROLE">PTW_ISSUER_ROLE (Issuers)</option>
-                  <option value="PTW_SAFETY_ROLE">PTW_SAFETY_ROLE (Safety Officers)</option>
                 </select>
               </div>
             </div>
@@ -2411,6 +2722,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                           onClick={() => {
                             if (userF4Target === 'EDIT') {
                               setEditUserId(u.sapUser);
+                              if (u.fullName) setEditFullName(u.fullName.slice(0, 40));
+                              if (u.email) setEditEmail(u.email);
                             } else {
                               setNewUserId((prev) => {
                                 const existing = prev
@@ -2423,6 +2736,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
                                 }
                                 return prev;
                               });
+                              if (u.fullName) setNewFullName(u.fullName.slice(0, 40));
+                              if (u.email) setNewEmail(u.email);
                             }
                             setShowUserF4Modal(false);
                             toast.info(`Selected SAP User: ${u.sapUser} (${u.fullName})`, { title: 'User Selected' });
@@ -2492,6 +2807,158 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
               <button
                 type="button"
                 onClick={() => setShowUserF4Modal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* 7C. SAP WORK CENTER F4 VALUE HELP MODAL */}
+      {showWorkCenterF4Modal && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[110] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowWorkCenterF4Modal(false);
+          }}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="p-4 sm:p-5 bg-slate-50/90 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-[#006398] flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[20px]">factory</span>
+                </div>
+                <div>
+                  <h3 className="font-display font-bold text-slate-900 text-base">
+                    SAP Work Center Value Help (F4)
+                  </h3>
+                  <p className="text-xs text-slate-500 font-mono">
+                    Live OData V4 /WorkCenter · {workCenters.length} work center(s)
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => loadWorkCenters()}
+                  disabled={loadingWorkCenters}
+                  className="p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 transition-colors"
+                  title="Reload /WorkCenter from SAP"
+                >
+                  <span className={`material-symbols-outlined text-[18px] ${loadingWorkCenters ? 'animate-spin' : ''}`}>
+                    refresh
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWorkCenterF4Modal(false)}
+                  className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Search */}
+            <div className="p-3 sm:p-4 border-b border-slate-100 bg-white">
+              <div className="relative">
+                <span className="material-symbols-outlined absolute left-3 top-2.5 text-slate-400 text-[18px]">
+                  search
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="Search by Plant, Work Center code, or Description..."
+                  value={workCenterF4Search}
+                  onChange={(e) => setWorkCenterF4Search(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#006398]/20 focus:border-[#006398] text-slate-900"
+                />
+              </div>
+            </div>
+
+            {/* Table */}
+            <div className="flex-1 overflow-y-auto">
+              {loadingWorkCenters ? (
+                <div className="py-12 text-center text-slate-400">
+                  <div className="w-6 h-6 border-2 border-[#006398] border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
+                  <span className="font-mono text-xs">Loading /WorkCenter from SAP Gateway...</span>
+                </div>
+              ) : workCenterError ? (
+                <div className="p-6 text-center text-rose-600 text-xs font-mono">
+                  {workCenterError}
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-[10px] font-mono text-slate-600 uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Plant</th>
+                      <th className="py-2.5 px-4">Work Center</th>
+                      <th className="py-2.5 px-4">Description</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {f4FilteredWorkCenters.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-10 text-center text-slate-400 font-mono">
+                          {workCenterF4Search
+                            ? `No work centers match "${workCenterF4Search}".`
+                            : 'No work centers returned by /WorkCenter.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      f4FilteredWorkCenters.map((wc, idx) => (
+                        <tr
+                          key={`${wc.Plant}-${wc.WorkCenter}-${idx}`}
+                          onClick={() => {
+                            if (workCenterF4Target === 'EDIT') {
+                              setEditPlant(wc.Plant);
+                              setEditWorkCenter(wc.WorkCenter);
+                            } else {
+                              setNewPlant(wc.Plant);
+                              setNewWorkCenter(wc.WorkCenter);
+                            }
+                            setShowWorkCenterF4Modal(false);
+                            toast.info(`Selected ${wc.WorkCenter} (Plant ${wc.Plant})`, {
+                              title: 'Work Center Selected'
+                            });
+                          }}
+                          className="hover:bg-sky-50/70 transition-colors cursor-pointer group"
+                        >
+                          <td className="py-2.5 px-4 font-mono font-bold text-slate-800">{wc.Plant || '—'}</td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-[#006398]">{wc.WorkCenter || '—'}</td>
+                          <td className="py-2.5 px-4 font-sans text-slate-700">{wc.WorkCenterDescription || '—'}</td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              type="button"
+                              className="px-2.5 py-1 rounded-lg bg-[#006398] group-hover:bg-[#004f7a] text-white text-[11px] font-mono font-bold transition-colors"
+                            >
+                              Select
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs font-mono text-slate-500">
+              <span>Showing {f4FilteredWorkCenters.length} work center(s)</span>
+              <button
+                type="button"
+                onClick={() => setShowWorkCenterF4Modal(false)}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold"
               >
                 Close

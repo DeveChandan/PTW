@@ -31,10 +31,11 @@ new Function('require', 'module', 'exports', bundleResult.outputFiles[0].text)(
 
 const { ODATA_ENTITIES, MODULE_REGISTRY, PTW_ROLE_CATALOG, getPtwRoleInfo, adminApi, odataClient } = compiled.exports;
 
-test('ODATA_ENTITIES exposes USER_ROLE and PFCG_USERS as exact match to SAP OData V4 service', () => {
+test('ODATA_ENTITIES exposes USER_ROLE, PFCG_USERS, and WORK_CENTER as exact match to SAP OData V4 service', () => {
   assert.equal(ODATA_ENTITIES.USER_ROLE, 'UserRole');
   assert.equal(ODATA_ENTITIES.USER_ROLES, 'UserRole');
   assert.equal(ODATA_ENTITIES.PFCG_USERS, 'PFCGUsers');
+  assert.equal(ODATA_ENTITIES.WORK_CENTER, 'WorkCenter');
 });
 
 test('Live SAP /PFCGUsers response payload conforms to schema with SAPUser, FullName, and Email', async () => {
@@ -378,5 +379,81 @@ test('admin role reads normalize only X and use the SAP character filter', async
     assert.equal(roles[0].ACTIVE, true);
   } finally {
     instance.defaults.adapter = originalAdapter;
+  }
+});
+
+test('adminApi.getWorkCenters queries /WorkCenter and createUserRole includes Full_Name, Email, PLANT, WORKCENTER', async () => {
+  const instance = odataClient.instance;
+  const originalAdapter = instance.defaults.adapter;
+  const originalCsrf = odataClient.csrfToken;
+  odataClient.csrfToken = 'test-mock-csrf-token';
+  const calls = [];
+
+  instance.defaults.adapter = async (config) => {
+    calls.push({
+      method: config.method,
+      url: config.url,
+      params: config.params,
+      data: config.data ? JSON.parse(config.data) : undefined,
+    });
+    if ((config.url || '').includes('WorkCenter')) {
+      return {
+        data: {
+          value: [
+            { Plant: '1000', WorkCenter: 'DMEC-TF3', WorkCenterDescription: 'MECHANICAL TFE 3' }
+          ]
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      };
+    }
+    return {
+      data: JSON.parse(config.data),
+      status: 201,
+      statusText: 'Created',
+      headers: {},
+      config,
+    };
+  };
+
+  try {
+    const workCenters = await adminApi.getWorkCenters('1002');
+    assert.equal(calls[0].url, 'WorkCenter');
+    assert.equal(
+      calls[0].params.$apply,
+      "filter(Plant eq '1002')/groupby((Plant,WorkCenter,WorkCenterDescription))"
+    );
+    assert.equal(calls[0].params.$orderby, 'WorkCenter asc');
+    assert.equal(calls[0].params.$top, '250');
+    assert.equal(calls[0].params.$count, 'true');
+    assert.deepEqual(workCenters, [
+      { Plant: '1000', WorkCenter: 'DMEC-TF3', WorkCenterDescription: 'MECHANICAL TFE 3' }
+    ]);
+
+    await adminApi.createUserRole({
+      SAP_USER: 'gf9210',
+      PTW_ROLE: 'ptw_accp',
+      Full_Name: 'Manish Sharma',
+      Email: 'manish.sharma@gfl.co.in',
+      ACTIVE: true,
+      PLANT: '1000',
+      WORKCENTER: 'dmec-tf3',
+    });
+    const post = calls.find((c) => c.method === 'post');
+    assert.equal(post.url, 'UserRole');
+    assert.deepEqual(post.data, {
+      SAP_USER: 'GF9210',
+      PTW_ROLE: 'PTW_ACCP',
+      Full_Name: 'Manish Sharma',
+      Email: 'manish.sharma@gfl.co.in',
+      ACTIVE: 'X',
+      PLANT: '1000',
+      WORKCENTER: 'DMEC-TF3',
+    });
+  } finally {
+    instance.defaults.adapter = originalAdapter;
+    odataClient.csrfToken = originalCsrf;
   }
 });

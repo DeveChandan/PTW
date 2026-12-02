@@ -73,8 +73,23 @@ const PERMIT_DETAIL_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes TTL
 const PLANT_SUMMARY_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes TTL
 const PERMIT_COUNT_CACHE_TTL_MS = 60 * 1000; // 1 minute TTL
 
+function buildWorkCenterODataFilter(workCenter?: string | string[]): string | null {
+  const list = Array.isArray(workCenter) ? workCenter : workCenter ? [workCenter] : [];
+  const cleaned = Array.from(
+    new Set(
+      list
+        .map((w) => w.trim().toUpperCase())
+        .filter((w) => Boolean(w) && w !== 'ALL')
+    )
+  );
+  if (cleaned.length === 0) return null;
+  if (cleaned.length === 1) return `Arbpl eq '${literal(cleaned[0])}'`;
+  return `(${cleaned.map((w) => `Arbpl eq '${literal(w)}'`).join(' or ')})`;
+}
+
 export interface PermitListOptions {
   plant?: string;
+  workCenter?: string | string[];
   search?: string;
   skip?: number;
   signal?: AbortSignal;
@@ -94,6 +109,7 @@ export interface PermitListOptions {
 
 export interface PermitCountOptions {
   plant?: string;
+  workCenter?: string | string[];
   status?: string;
   type?: string;
   dateFrom?: string;
@@ -151,6 +167,7 @@ export const sitePermitApi = {
   ): Promise<PermitListResult> {
     const isOptionsObj = typeof plantOrOptions === 'object' && plantOrOptions !== null;
     const plant = isOptionsObj ? (plantOrOptions.plant || '') : (plantOrOptions || '');
+    const workCenter = isOptionsObj ? plantOrOptions.workCenter : undefined;
     const search = isOptionsObj ? (plantOrOptions.search || '') : searchArg;
     const skip = isOptionsObj ? (plantOrOptions.skip ?? 0) : skipArg;
     const signal = isOptionsObj ? plantOrOptions.signal : signalArg;
@@ -171,6 +188,8 @@ export const sitePermitApi = {
     if (isTemplate) filters.push("IsTemplate eq 'X'");
     if (directFilter?.trim()) filters.push(directFilter.trim());
     if (plant.trim() && plant.trim().toUpperCase() !== 'ALL') filters.push(`Werks eq '${literal(plant.trim())}'`);
+    const wcFilter = buildWorkCenterODataFilter(workCenter);
+    if (wcFilter) filters.push(wcFilter);
     if (search.trim()) filters.push(`(contains(Permit_No,'${literal(search.trim())}') or contains(JobDesc,'${literal(search.trim())}'))`);
     const userFilterClause = buildUserIdODataFilter(userId);
     if (userFilterClause) filters.push(userFilterClause);
@@ -342,8 +361,10 @@ export const sitePermitApi = {
       effectiveFilter = directFilter;
     } else if (isOptionsObj) {
       const filters: string[] = [];
-      const { plant, status, type, dateFrom, dateTo, excludeClosed } = optionsOrFilter;
+      const { plant, workCenter, status, type, dateFrom, dateTo, excludeClosed } = optionsOrFilter;
       if (plant?.trim() && plant.trim().toUpperCase() !== 'ALL') filters.push(`Werks eq '${literal(plant.trim())}'`);
+      const wcCountFilter = buildWorkCenterODataFilter(workCenter);
+      if (wcCountFilter) filters.push(wcCountFilter);
       if (type && type !== 'ALL') {
         if (type === 'CRITICAL' || type === 'HOT_CONF') {
           filters.push(`(PermitType eq 'HOT' or PermitType eq 'CONF' or PermitType eq 'CSE')`);
@@ -482,9 +503,11 @@ export const sitePermitApi = {
     signal?: AbortSignal,
     forceRefresh = false,
     dateFrom?: string,
-    dateTo?: string
+    dateTo?: string,
+    workCenter?: string | string[]
   ): Promise<PlantPermitSummary> {
     const cleanPlant = plant.trim();
+    const wcFilter = buildWorkCenterODataFilter(workCenter);
     const sanitizeDate = (d?: string): string | undefined => {
       if (!d) return undefined;
       const str = String(d).trim();
@@ -493,10 +516,11 @@ export const sitePermitApi = {
     };
     const cleanDateFrom = sanitizeDate(dateFrom);
     const cleanDateTo = sanitizeDate(dateTo);
-    const cacheKey = `${cleanPlant}::${cleanDateFrom || ''}::${cleanDateTo || ''}`;
+    const wcKey = wcFilter || '';
+    const cacheKey = `${cleanPlant}::${wcKey}::${cleanDateFrom || ''}::${cleanDateTo || ''}`;
 
     if (!forceRefresh) {
-      const cached = plantSummaryCache.get(cacheKey) || (!cleanDateFrom && !cleanDateTo ? plantSummaryCache.get(cleanPlant) : undefined);
+      const cached = plantSummaryCache.get(cacheKey) || (!wcKey && !cleanDateFrom && !cleanDateTo ? plantSummaryCache.get(cleanPlant) : undefined);
       if (cached && Date.now() - cached.timestamp < PLANT_SUMMARY_CACHE_TTL_MS) {
         return cached.data;
       }
@@ -504,6 +528,7 @@ export const sitePermitApi = {
 
     const filters: string[] = [];
     if (cleanPlant && cleanPlant.toUpperCase() !== 'ALL') filters.push(`Werks eq '${literal(cleanPlant)}'`);
+    if (wcFilter) filters.push(wcFilter);
 
     if (cleanDateFrom && cleanDateTo) {
       if (cleanDateFrom === cleanDateTo) {
@@ -569,7 +594,7 @@ export const sitePermitApi = {
     };
 
     plantSummaryCache.set(cacheKey, { timestamp: Date.now(), data: summary });
-    if (!cleanDateFrom && !cleanDateTo) {
+    if (!wcKey && !cleanDateFrom && !cleanDateTo) {
       plantSummaryCache.set(cleanPlant, { timestamp: Date.now(), data: summary });
     }
     return summary;

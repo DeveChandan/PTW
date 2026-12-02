@@ -901,7 +901,7 @@ export function getValidationTarget(
       stepName: 'Step 3: Client Procedure',
       fieldId: 'procedure-field-JSA1',
       fieldLabel: 'Document / Plan Reference (ReferenceNo, Max 30 chars)',
-      advice: 'Reference fields in Section D (JSA1, RESC, DRAW, RIGP, RADP) cannot exceed 30 characters in SAP.'
+      advice: 'Reference fields in Section D (JSA1, DRAW, RIGP, RADP) cannot exceed 30 characters in SAP.'
     };
   }
 
@@ -2823,11 +2823,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         return c !== sapCode && c !== rawCode && cSap !== sapCode;
       })
     }));
-    await handleOpenChecklistForCategory(sapCode);
   };
 
   const handleToggleAdditionalType = (rawCode: string) => {
-    const { next, openedChecklistFor, blockedReason } = resolveCategoryToggle(
+    const { next, blockedReason } = resolveCategoryToggle(
       {
         primaryType: permitType,
         additionalTypes: sitePlan.additionalTypes || [],
@@ -2846,10 +2845,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       ...prev,
       additionalTypes: next.additionalTypes,
     }));
-
-    if (openedChecklistFor) {
-      void handleOpenChecklistForCategory(openedChecklistFor);
-    }
   };
 
   const handleOtherScopeChange = (val: string) => {
@@ -3478,7 +3473,8 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         };
       }
 
-      // Mandatory Compliance Checklists (_CHK) validation across all active categories
+      // Compliance Checklists (_CHK) are optional at creation (deferred to Work Center Permit Acceptor),
+      // but if a category is partially answered, require completing that category before proceeding.
       for (const catCode of allActiveCategories) {
         const sapCat = toSapChecklistPermitType(catCode) || catCode;
         const questions = (categoryQuestions[sapCat] && categoryQuestions[sapCat].length > 0)
@@ -3488,17 +3484,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           : (import.meta.env.DEV ? (FALLBACK_CHECKLISTS[sapCat] || FALLBACK_CHECKLISTS[catCode] || []) : []);
 
         const total = questions.length;
-        if (!import.meta.env.DEV && (
-          (categoryQuestions[sapCat] === undefined && categoryQuestions[catCode] === undefined) ||
-          (['CSE', 'W@H', 'ELEC', 'HOT'].includes(sapCat) && total === 0)
-        )) {
-          return {
-            valid: false,
-            message: 'SAP compliance checklist is unavailable. Reload the checklist before submitting.',
-            fieldId: `checklist-cat-${catCode}`,
-            targetTab: 'ppe'
-          };
-        }
         if (total > 0) {
           const ansMap = categoryAnswers[sapCat] || categoryAnswers[catCode] || {};
           let answered = 0;
@@ -3507,12 +3492,12 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
               answered++;
             }
           });
-          if (answered < total) {
+          if (answered > 0 && answered < total) {
             const catDef = PERMIT_CATEGORIES.find((c) => c.code === catCode || c.sapCode === catCode);
             const catLabel = catDef?.label || catCode;
             return {
               valid: false,
-              message: `Compliance checklist (_CHK) for "${catLabel}" is incomplete (${answered}/${total} questions verified). Complete all questionnaire items before proceeding.`,
+              message: `Compliance checklist (_CHK) for "${catLabel}" is partially completed (${answered}/${total} questions verified). Complete all items or leave it for the Work Center Permit Acceptor.`,
               fieldId: `checklist-cat-${catCode}`,
               targetTab: 'ppe'
             };
@@ -3675,6 +3660,20 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const handleRemoveWorker = (itemNo: string) => {
     setWorkers(workers.filter((w) => w.ItemNo !== itemNo));
     setPersonsQty((prev) => Math.max(0, prev - 1));
+  };
+
+  const handleRemovePpe = (indexToRemove: number) => {
+    const removed = ppeItems[indexToRemove];
+    setPpeItems((prev) =>
+      prev
+        .filter((_, idx) => idx !== indexToRemove)
+        .map((item, idx) => ({ ...item, ItemNo: String(idx + 1) }))
+    );
+    if (removed) {
+      toast.info(`Removed PPE: ${removed.PpeCode}${removed.PpeDesc ? ` - ${removed.PpeDesc}` : ''}`, {
+        title: 'PPE Removed'
+      });
+    }
   };
 
   // 8. Add Hazard Control Handler
@@ -3843,8 +3842,8 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       RiggingPlanRescuePlan: (() => {
         const rig = (sitePlan.fields.RIGP || '').trim();
         const resc = (sitePlan.fields.RESC || '').trim();
-        if (rig && resc) return `${rig} / ${resc}`;
-        return rig || resc || '';
+        const combined = rig && resc ? `${rig} / ${resc}` : rig || resc || '';
+        return combined.slice(0, 100);
       })(),
 
       IsBlank: isBlankPermit ? 'X' : ' ',
@@ -6466,6 +6465,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                           }
                           const code = newPpeCode.trim().toUpperCase();
                           const desc = newPpeDescription.trim();
+                          if (ppeItems.some((p) => p.PpeCode.trim().toUpperCase() === code)) {
+                            toast.warning(`PPE ${code} is already in the matrix.`, { title: 'Duplicate PPE' });
+                            return;
+                          }
                           setPpeItems(prev => [
                             ...prev,
                             {
@@ -6527,68 +6530,88 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                         <th className="py-2.5 px-3 text-center">Available</th>
                         <th className="py-2.5 px-3 text-center">Issued</th>
                         <th className="py-2.5 px-3">Remarks</th>
+                        <th className="py-2.5 px-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {ppeItems.map((ppe, idx) => (
-                        <tr key={ppe.ItemNo} className="hover:bg-slate-50/60">
-                          <td className="py-2.5 px-3 font-mono text-slate-500">{ppe.ItemNo}</td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-[#006398]">{ppe.PpeCode}</td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-800">{ppe.PpeDesc}</td>
-                          <td className="py-2.5 px-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={ppe.IsRequired === 'Y'}
-                              onChange={(e) => {
-                                const checked = e.target.checked ? 'Y' : 'N';
-                                setPpeItems((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, IsRequired: checked } : p))
-                                );
-                              }}
-                              className="h-4 w-4 rounded text-[#006398] focus:ring-[#006398]"
-                            />
-                          </td>
-                          <td className="py-2.5 px-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={ppe.IsAvailable === 'Y'}
-                              onChange={(e) => {
-                                const checked = e.target.checked ? 'Y' : 'N';
-                                setPpeItems((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, IsAvailable: checked } : p))
-                                );
-                              }}
-                              className="h-4 w-4 rounded text-emerald-600 focus:ring-emerald-500"
-                            />
-                          </td>
-                          <td className="py-2.5 px-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={ppe.IsIssued === 'Y'}
-                              onChange={(e) => {
-                                const checked = e.target.checked ? 'Y' : 'N';
-                                setPpeItems((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, IsIssued: checked } : p))
-                                );
-                              }}
-                              className="h-4 w-4 rounded text-[#006398] focus:ring-[#006398]"
-                            />
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <input
-                              type="text"
-                              value={ppe.Remarks}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setPpeItems((prev) =>
-                                  prev.map((p, i) => (i === idx ? { ...p, Remarks: val } : p))
-                                );
-                              }}
-                              className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                            />
+                      {ppeItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-8 text-center text-slate-400 text-xs font-mono">
+                            No PPE items selected. Use Quick Dropdown or F4 Value Help above to add required PPEs.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        ppeItems.map((ppe, idx) => (
+                          <tr key={`${ppe.ItemNo}-${ppe.PpeCode}-${idx}`} className="hover:bg-slate-50/60">
+                            <td className="py-2.5 px-3 font-mono text-slate-500">{ppe.ItemNo}</td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#006398]">{ppe.PpeCode}</td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-800">{ppe.PpeDesc}</td>
+                            <td className="py-2.5 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={ppe.IsRequired === 'Y'}
+                                onChange={(e) => {
+                                  const checked = e.target.checked ? 'Y' : 'N';
+                                  setPpeItems((prev) =>
+                                    prev.map((p, i) => (i === idx ? { ...p, IsRequired: checked } : p))
+                                  );
+                                }}
+                                className="h-4 w-4 rounded text-[#006398] focus:ring-[#006398]"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={ppe.IsAvailable === 'Y'}
+                                onChange={(e) => {
+                                  const checked = e.target.checked ? 'Y' : 'N';
+                                  setPpeItems((prev) =>
+                                    prev.map((p, i) => (i === idx ? { ...p, IsAvailable: checked } : p))
+                                  );
+                                }}
+                                className="h-4 w-4 rounded text-emerald-600 focus:ring-emerald-500"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={ppe.IsIssued === 'Y'}
+                                onChange={(e) => {
+                                  const checked = e.target.checked ? 'Y' : 'N';
+                                  setPpeItems((prev) =>
+                                    prev.map((p, i) => (i === idx ? { ...p, IsIssued: checked } : p))
+                                  );
+                                }}
+                                className="h-4 w-4 rounded text-[#006398] focus:ring-[#006398]"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <input
+                                type="text"
+                                value={ppe.Remarks}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setPpeItems((prev) =>
+                                    prev.map((p, i) => (i === idx ? { ...p, Remarks: val } : p))
+                                  );
+                                }}
+                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePpe(idx)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-rose-600 hover:text-rose-800 hover:bg-rose-50 font-mono text-xs font-semibold transition-colors cursor-pointer"
+                                title={`Remove ${ppe.PpeCode}`}
+                              >
+                                <span className="material-symbols-outlined text-[15px]">delete</span>
+                                <span>Remove</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>

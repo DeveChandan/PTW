@@ -9,6 +9,12 @@ import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants'
 import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk, extractHazardRisk } from '../permits/RiskMatrix5x5Section';
 import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
+import {
+  resolveWorkspaceScope,
+  getScopedWorkCentersForPlant,
+  isPermitInUserScope,
+  filterPlantOptionsForScope
+} from '../../core/auth/ptwAccess';
 
 interface PermitApproverWorkspaceProps {
   user: SapUser | null;
@@ -321,8 +327,19 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     forceRefresh = false
   ) => {
     if (!targetPlant?.trim()) return;
+    if (!isUserAdmin && approverScope.pairs.length === 0) {
+      setPlantSummary(null);
+      return;
+    }
     try {
-      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, forceRefresh, fFrom, fTo);
+      const summary = await sitePermitApi.getPlantSummary(
+        targetPlant,
+        signal,
+        forceRefresh,
+        fFrom,
+        fTo,
+        isUserAdmin ? undefined : getScopedWorkCentersForPlant(approverScope, targetPlant)
+      );
       if (!signal?.aborted) {
         setPlantSummary(summary);
       }
@@ -384,6 +401,14 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    if (!isUserAdmin && approverScope.pairs.length === 0) {
+      setPermits([]);
+      setTotalCount(0);
+      setSelectedPermitNo('');
+      setSelectedPermit(null);
+      setLoadingList(false);
+      return;
+    }
     abortControllerRef.current = new AbortController();
     setLoadingList(true);
 
@@ -398,6 +423,7 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     try {
       const list = await sitePermitApi.list({
         plant: targetPlant === 'ALL' ? '' : targetPlant,
+        workCenter: isUserAdmin ? undefined : getScopedWorkCentersForPlant(approverScope, targetPlant),
         search: targetSearch,
         skip: targetOffset,
         top: targetPageSize,
@@ -411,6 +437,7 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
           'Status',
           'PermitType',
           'Werks',
+          'Arbpl',
           'Erdat',
           'JobDesc',
           'AreaLoc',
@@ -423,21 +450,27 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
           'Aenam',
           'PermitIssuer'
         ],
-        expand: []
+        expand: ['_Approval', '_WorkType']
       });
-      setPermits(list);
-      setTotalCount(typeof list.totalCount === 'number' ? list.totalCount : list.length);
+      const scopedList = list.filter((p) => isPermitInUserScope(p, approverScope, isUserAdmin));
+      setPermits(scopedList);
+      setTotalCount(
+        approverScope.isScoped || (!isUserAdmin && approverScope.plants.length > 0)
+          ? scopedList.length
+          : (typeof list.totalCount === 'number' ? list.totalCount : scopedList.length)
+      );
       setOffset(targetOffset);
 
-      // Auto-select first permit if none selected or not in list
-      if (list.length > 0) {
-        const stillSelected = list.some(p => p.Permit_No === selectedPermitNo);
+      // Auto-select first in-scope permit if none selected or not in list
+      if (scopedList.length > 0) {
+        const stillSelected = scopedList.some(p => p.Permit_No === selectedPermitNo);
         if (!stillSelected) {
-          const firstNo = list[0].Permit_No;
+          const firstNo = scopedList[0].Permit_No;
           setSelectedPermitNo(firstNo);
           void loadPermitDetail(firstNo);
         }
       } else {
+        setSelectedPermitNo('');
         setSelectedPermit(null);
       }
     } catch (err) {
@@ -457,6 +490,15 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     setLoadingDetail(true);
     try {
       const detail = await sitePermitApi.read(permitNo.trim(), undefined, forceRefresh);
+      if (!isPermitInUserScope(detail, approverScope, isUserAdmin)) {
+        setSelectedPermit(null);
+        setSelectedPermitNo('');
+        toast.warning(
+          `Permit ${detail.Permit_No} (${detail.Werks || '—'} / ${detail.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+          { title: 'Scope Restricted' }
+        );
+        return;
+      }
       setSelectedPermit(detail);
       setSelectedPermitNo(detail.Permit_No);
     } catch (err) {
@@ -468,14 +510,6 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     }
   };
 
-  useEffect(() => {
-    setOffset(0);
-    void loadPermits(0, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-    void loadPlantSummary(plant, undefined, dateFrom, dateTo);
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, [plant]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -566,12 +600,56 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
   const {
     roles: userRoles,
     displayRoles: userDisplayRoles,
+    roleScopes: liveRoleScopes,
     isLoadingRoles,
     isUserAdmin,
     approverTiers: userApproverTiers,
     hasApproverRole: hasApproverAuthorization,
     refreshRoles
   } = useUserPtwRoles(user);
+
+  const approverScope = useMemo(
+    () =>
+      resolveWorkspaceScope(
+        user ? { ...user, roleScopes: liveRoleScopes } : null,
+        ['PTW_APPR1', 'PTW_APPR2', 'PTW_APPR3', 'PTW_APPROVER'],
+        isUserAdmin
+      ),
+    [user, liveRoleScopes, isUserAdmin]
+  );
+
+  useEffect(() => {
+    if (!isUserAdmin && approverScope.plants.length > 0 && !approverScope.plants.includes(plant)) {
+      setPlant(approverScope.plant);
+    }
+  }, [isUserAdmin, approverScope.plant, approverScope.plants, plant]);
+
+  const isSelectedInScope = useMemo(
+    () => isPermitInUserScope(selectedPermit, approverScope, isUserAdmin),
+    [selectedPermit, approverScope, isUserAdmin]
+  );
+
+  useEffect(() => {
+    if (!isLoadingRoles && selectedPermit && !isSelectedInScope) {
+      setSelectedPermit(null);
+      setSelectedPermitNo('');
+    }
+  }, [isLoadingRoles, selectedPermit, isSelectedInScope]);
+
+  useEffect(() => {
+    if (isLoadingRoles && (!user?.roleScopes || user.roleScopes.length === 0)) {
+      return;
+    }
+    if (!isUserAdmin && approverScope.plants.length > 0 && !approverScope.plants.includes(plant)) {
+      return;
+    }
+    setOffset(0);
+    void loadPermits(0, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
+    void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [plant, approverScope.scopeKey, isUserAdmin, isLoadingRoles]);
 
   // Dynamic Readiness & Prerequisite Evaluation
   const approvalReadiness = useMemo(() => {
@@ -700,12 +778,33 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
       const signedBy = (user?.id || '').trim();
       if (!signedBy) throw new Error('Your SAP session must be verified before signing.');
 
+      const canSignStep =
+        isUserAdmin ||
+        userApproverTiers.includes(step.roleId) ||
+        (step.roleId === 'PTW_APPR1' && userRoles.includes('PTW_APPROVER')) ||
+        (step.roleId === 'PTW_APPR2' && userRoles.includes('PTW_APPROVER'));
+      if (!canSignStep) {
+        toast.warning(`Current step requires ${step.roleId}. Your role(s): ${userApproverTiers.join(', ') || 'None'}.`, {
+          title: 'Step Not Assigned to Your Tier'
+        });
+        return;
+      }
+      if (!isPermitInUserScope(selectedPermit, approverScope, isUserAdmin)) {
+        toast.warning(
+          `Permit ${selectedPermit.Permit_No} (${selectedPermit.Werks || '—'} / ${selectedPermit.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+          { title: 'Scope Restricted' }
+        );
+        return;
+      }
+
       if (actionToSubmit === 'AP') {
         // Dedicated SAP RAP Bound Action:
         // /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.approve
         await permitApproverApi.executeApproveAction({
           permitNo: selectedPermit.Permit_No,
-          comments: finalComments
+          comments: finalComments,
+          plant: selectedPermit.Werks || approverScope.plant || plant,
+          workCenter: selectedPermit.Arbpl || approverScope.workCenter
         });
       } else {
         // Dedicated SAP RAP Bound Action for Reject:
@@ -713,7 +812,9 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
         // Payload: { PermitNo: string, Reason: string }
         await permitApproverApi.executeRejectAction({
           permitNo: selectedPermit.Permit_No,
-          reason: finalComments
+          reason: finalComments,
+          plant: selectedPermit.Werks || approverScope.plant || plant,
+          workCenter: selectedPermit.Arbpl || approverScope.workCenter
         });
       }
 
@@ -760,13 +861,13 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
               }
             : prev
         );
-        if (optimisticStatus !== selectedPermit.Status) {
-          setPermits((prev) =>
-            prev.map((p) =>
-              p.Permit_No === selectedPermit.Permit_No ? { ...p, Status: optimisticStatus } : p
-            )
-          );
-        }
+        setPermits((prev) =>
+          prev.map((p) =>
+            p.Permit_No === selectedPermit.Permit_No
+              ? ({ ...p, Status: optimisticStatus, _Approval: updatedApprovals } as PermitInfoRecord)
+              : p
+          )
+        );
       } else if (actionToSubmit === 'RJ') {
         setSelectedPermit(prev => prev ? {
           ...prev,
@@ -816,8 +917,24 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     void loadPermits(0, newStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
   };
 
-  // Current page permits (already filtered and paginated server-side by SAP OData)
-  const filteredPermits = permits;
+  // Strictly enforce Plant + Work Center scope, and filter Pending Approval by user's tier
+  const filteredPermits = useMemo(() => {
+    return permits.filter((p) => {
+      if (!isPermitInUserScope(p, approverScope, isUserAdmin)) return false;
+      if (filterStatus !== 'PENDING_APPROVAL' || isUserAdmin || userApproverTiers.length === 0) {
+        return true;
+      }
+      const approvals = (p as PermitDeepInsertResponse)._Approval;
+      if (!Array.isArray(approvals)) return true;
+      const step = getNextApprovalStep(approvals, p.Status, p.PermitType, undefined);
+      if (step.isFullyApproved || step.isRejected) return false;
+      return (
+        userApproverTiers.includes(step.roleId) ||
+        (step.roleId === 'PTW_APPR1' && userRoles.includes('PTW_APPROVER')) ||
+        (step.roleId === 'PTW_APPR2' && userRoles.includes('PTW_APPROVER'))
+      );
+    });
+  }, [permits, approverScope, filterStatus, isUserAdmin, userApproverTiers, userRoles]);
 
   // Counts for KPI Strip (Plant-wide summary from SAP with fallback)
   const pendingCount = useMemo(() => {
@@ -921,21 +1038,35 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
               <span className="inline md:hidden">{timeBandInfo.shortLabel}</span>
             </div>
 
-            {/* Plant Selector */}
+            {/* Plant Selector (locked to assigned plant for non-admin users) */}
             <div className="flex items-center gap-1 sm:gap-1.5 bg-slate-100/90 px-2 sm:px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs shadow-2xs shrink-0">
               <span className="material-symbols-outlined text-[16px] text-slate-500 shrink-0">factory</span>
               <span className="font-bold text-slate-600 hidden sm:inline">Plant:</span>
               <select
                 value={plant}
+                disabled={!isUserAdmin && approverScope.plants.length <= 1}
                 onChange={(e) => setPlant(e.target.value)}
-                className="bg-transparent font-mono font-bold text-slate-900 focus:outline-none cursor-pointer text-xs"
+                className="bg-transparent font-mono font-bold text-slate-900 focus:outline-none cursor-pointer text-xs disabled:cursor-not-allowed"
               >
-                {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                {filterPlantOptionsForScope(
+                  buildPlantOptions({ includeAll: true, currentWerks: plant }),
+                  approverScope,
+                  isUserAdmin
+                ).map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
                 ))}
               </select>
+              {approverScope.workCenters.length > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-sky-100 text-[#006398] font-mono text-[10px] font-bold">
+                  WC: {approverScope.workCenters.join(', ')}
+                </span>
+              ) : !isUserAdmin && !isLoadingRoles ? (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[10px] font-bold">
+                  WC: Unassigned
+                </span>
+              ) : null}
             </div>
 
             {/* Reload button */}
@@ -2296,7 +2427,9 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                             try {
                               await permitApproverApi.executeAcceptPermitAction({
                                 permitNo: selectedPermit.Permit_No,
-                                comments: 'I have read the precautions and safety measures mentioned herein and I agree to abide by the same. The safeguards have been implemented. Tool box talk given to persons working/impacted.'
+                                comments: 'I have read the precautions and safety measures mentioned herein and I agree to abide by the same. The safeguards have been implemented. Tool box talk given to persons working/impacted.',
+                                plant: selectedPermit.Werks || approverScope.plant || plant,
+                                workCenter: selectedPermit.Arbpl || approverScope.workCenter
                               });
                               toast.success(
                                 `Permit ${selectedPermit.Permit_No} accepted by Acceptor via SAP .acceptPermit action!`,
@@ -2510,6 +2643,7 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                         disabled={
                           submitting ||
                           !hasApproverAuthorization ||
+                          !isSelectedInScope ||
                           (!isUserAdmin && !approvalReadiness?.canUserSignCurrentStep)
                         }
                         onClick={() => void handleSubmitApproval('AP')}
@@ -2547,10 +2681,21 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
 
                       <button
                         type="button"
-                        disabled={submitting || !hasApproverAuthorization}
+                        disabled={
+                          submitting ||
+                          !hasApproverAuthorization ||
+                          !isSelectedInScope ||
+                          (!isUserAdmin && !approvalReadiness?.canUserSignCurrentStep)
+                        }
                         onClick={() => setShowRejectModal(true)}
                         className="py-3 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
-                        title={!hasApproverAuthorization ? 'Approver authorization required to reject permits' : 'Reject with safety justification'}
+                        title={
+                          !hasApproverAuthorization
+                            ? 'Approver authorization required to reject permits'
+                            : !approvalReadiness?.canUserSignCurrentStep
+                            ? `Current step requires ${nextStepInfo.roleId}. Authorized: ${userApproverTiers.join(', ')}`
+                            : 'Reject with safety justification'
+                        }
                       >
                         <span className="material-symbols-outlined text-[18px]">cancel</span>
                         <span>Reject with Safety Reason</span>

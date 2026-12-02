@@ -2,11 +2,18 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { SapUser } from '../../core/auth/sapAuthContext';
 import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/types/ptw.types';
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
-import { permitClosureApi } from '../../core/api/modules/permitClosure.api';
+import { permitClosureApi, CLOSURE_ROLES } from '../../core/api/modules/permitClosure.api';
 import { PermitClosureModal } from './PermitClosureModal';
 import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
+import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
+import {
+  resolveWorkspaceScope,
+  getScopedWorkCentersForPlant,
+  isPermitInUserScope,
+  filterPlantOptionsForScope
+} from '../../core/auth/ptwAccess';
 
 export interface PermitClosureWorkspaceProps {
   user: SapUser | null;
@@ -39,27 +46,93 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
   onOpenPermit,
   initialPermitNo
 }) => {
-  const userRoles = useMemo(() => (user?.roles || []).map((r) => r.toUpperCase()), [user]);
+  const {
+    roles: liveUserRoles,
+    roleScopes: liveRoleScopes,
+    isLoadingRoles,
+    isUserAdmin: isLiveAdmin
+  } = useUserPtwRoles(user);
+
+  const userRoles = useMemo(
+    () => (isLoadingRoles ? (user?.roles || []).map((r) => r.toUpperCase()) : liveUserRoles),
+    [isLoadingRoles, user, liveUserRoles]
+  );
+  const isUserAdmin = useMemo(
+    () =>
+      isLoadingRoles
+        ? userRoles.includes('PTW_ADMIN') || userRoles.includes('ZPTW_ADMIN')
+        : isLiveAdmin,
+    [isLoadingRoles, userRoles, isLiveAdmin]
+  );
+
+  const scopedUser = useMemo(
+    () => (user ? { ...user, roles: userRoles, roleScopes: liveRoleScopes } : null),
+    [user, userRoles, liveRoleScopes]
+  );
+
+  const canAcceptorTab = useMemo(
+    () => isUserAdmin || userRoles.some((r) => (CLOSURE_ROLES.ACCEPTOR as readonly string[]).includes(r)),
+    [isUserAdmin, userRoles]
+  );
+  const canAreaOperatorTab = useMemo(
+    () => isUserAdmin || userRoles.some((r) => (CLOSURE_ROLES.AREA_OPERATOR as readonly string[]).includes(r)),
+    [isUserAdmin, userRoles]
+  );
+  const canIssuerTab = useMemo(
+    () => isUserAdmin || userRoles.some((r) => (CLOSURE_ROLES.ISSUER as readonly string[]).includes(r)),
+    [isUserAdmin, userRoles]
+  );
 
   // Determine initial tab based on role
   const defaultTab = useMemo<ClosureTab>(() => {
-    const isAreaOp = userRoles.some((r) =>
-      ['PTW_AREA_OWNER', 'ZPTW_AREA_OWNER', 'PTW_AREA_OPP', 'PTW_AOPR'].includes(r)
-    );
-    const isIssuer = userRoles.some((r) =>
-      ['PTW_ISSUER', 'ZPTW_ISSUER', 'PTW_ISSU', 'ZPTW_ISSU', 'PTW_APPROVER', 'ZPTW_APPROVER'].includes(r)
-    );
-    const isAcceptor = userRoles.some((r) =>
-      ['PTW_ACCEPTOR', 'ZPTW_ACCEPTOR', 'PTW_ACCP'].includes(r)
-    );
-
-    if (isAreaOp && !isAcceptor) return 'AREA_OPERATOR';
-    if (isIssuer && !isAcceptor && !isAreaOp) return 'ISSUER';
-    return 'ACCEPTOR';
-  }, [userRoles]);
+    if (canAcceptorTab) return 'ACCEPTOR';
+    if (canAreaOperatorTab) return 'AREA_OPERATOR';
+    if (canIssuerTab) return 'ISSUER';
+    return 'CLOSED';
+  }, [canAcceptorTab, canAreaOperatorTab, canIssuerTab]);
 
   const [activeTab, setActiveTab] = useState<ClosureTab>(defaultTab);
-  const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
+
+  // Ensure activeTab stays within the user's role-permitted tabs
+  useEffect(() => {
+    const allowed: ClosureTab[] = [];
+    if (canAcceptorTab) allowed.push('ACCEPTOR');
+    if (canAreaOperatorTab) allowed.push('AREA_OPERATOR');
+    if (canIssuerTab) allowed.push('ISSUER');
+    allowed.push('CLOSED');
+    if (!allowed.includes(activeTab)) {
+      setActiveTab(allowed[0]);
+    }
+  }, [canAcceptorTab, canAreaOperatorTab, canIssuerTab, activeTab]);
+
+  const closureScope = useMemo(() => {
+    const tabTargetRoles =
+      activeTab === 'ACCEPTOR'
+        ? [...CLOSURE_ROLES.ACCEPTOR]
+        : activeTab === 'AREA_OPERATOR'
+        ? [...CLOSURE_ROLES.AREA_OPERATOR]
+        : activeTab === 'ISSUER'
+        ? [...CLOSURE_ROLES.ISSUER]
+        : [
+            ...CLOSURE_ROLES.ACCEPTOR,
+            ...CLOSURE_ROLES.AREA_OPERATOR,
+            ...CLOSURE_ROLES.ISSUER,
+            'PTW_HOLD',
+            'PTW_HOLDER',
+            'PTW_APPR1',
+            'PTW_APPR2',
+            'PTW_APPR3',
+            'PTW_APPROVER'
+          ];
+    return resolveWorkspaceScope(scopedUser, tabTargetRoles, isUserAdmin);
+  }, [scopedUser, activeTab, isUserAdmin]);
+  const [plant, setPlant] = useState<string>(getDefaultPlantFilter(closureScope.plant || user?.plant));
+
+  useEffect(() => {
+    if (!isUserAdmin && closureScope.plants.length > 0 && !closureScope.plants.includes(plant)) {
+      setPlant(closureScope.plant);
+    }
+  }, [isUserAdmin, closureScope.plant, closureScope.plants, plant]);
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [loading, setLoading] = useState<boolean>(false);
   const [permits, setPermits] = useState<PermitInfoRecord[]>([]);
@@ -75,6 +148,13 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
 
   const handleOpenActionModal = (p: PermitInfoRecord | PermitDeepInsertResponse) => {
+    if (!isPermitInUserScope(p, closureScope, isUserAdmin)) {
+      toast.warning(
+        `Permit ${p.Permit_No} (${p.Werks || '—'} / ${p.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+        { title: 'Scope Restricted' }
+      );
+      return;
+    }
     setSelectedPermitNo(p.Permit_No);
     setModalPermit(p);
     setIsModalOpen(true);
@@ -90,8 +170,21 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
 
   // Load plant KPIs
   const loadPlantSummary = async (forceRefresh = false) => {
+    if (!isUserAdmin && closureScope.pairs.length === 0) {
+      setPlantSummary(null);
+      return;
+    }
     try {
-      const summary = await sitePermitApi.getPlantSummary(plant, undefined, forceRefresh);
+      const summary = await sitePermitApi.getPlantSummary(
+        plant,
+        undefined,
+        forceRefresh,
+        undefined,
+        undefined,
+        closureScope.isScoped && !isUserAdmin
+          ? getScopedWorkCentersForPlant(closureScope, plant)
+          : undefined
+      );
       setPlantSummary(summary);
     } catch (e) {
       console.warn('[PermitClosureWorkspace] Could not load plant summary:', e);
@@ -118,6 +211,12 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    if (!isUserAdmin && closureScope.pairs.length === 0) {
+      setPermits([]);
+      setTotalCount(0);
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
@@ -128,18 +227,29 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
     const sapStatus = getSapStatusForTab(activeTab);
 
     try {
-      const result = await sitePermitApi.list(
+      const result = await sitePermitApi.list({
         plant,
-        searchQuery,
-        currentOffset,
-        controller.signal,
-        'ALL',
-        sapStatus,
-        pageSize
-      );
+        workCenter:
+          closureScope.isScoped && !isUserAdmin
+            ? getScopedWorkCentersForPlant(closureScope, plant)
+            : undefined,
+        search: searchQuery,
+        skip: currentOffset,
+        signal: controller.signal,
+        type: 'ALL',
+        status: sapStatus,
+        top: pageSize
+      });
       if (controller.signal.aborted) return;
-      setPermits(result || []);
-      setTotalCount(result.totalCount ?? result.length);
+      const scopedList = (result || []).filter((p) =>
+        isPermitInUserScope(p, closureScope, isUserAdmin)
+      );
+      setPermits(scopedList);
+      setTotalCount(
+        closureScope.isScoped || (!isUserAdmin && closureScope.plants.length > 0)
+          ? scopedList.length
+          : (result.totalCount ?? scopedList.length)
+      );
     } catch (err: any) {
       const isCanceled =
         err?.name === 'CanceledError' ||
@@ -168,6 +278,17 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
     try {
       const detail = await sitePermitApi.read(permitNo, controller.signal, forceRefresh);
       if (controller.signal.aborted) return;
+      if (!isPermitInUserScope(detail, closureScope, isUserAdmin)) {
+        setSelectedPermit(null);
+        setSelectedPermitNo('');
+        setModalPermit(null);
+        setIsModalOpen(false);
+        toast.warning(
+          `Permit ${detail.Permit_No} (${detail.Werks || '—'} / ${detail.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+          { title: 'Scope Restricted' }
+        );
+        return;
+      }
       setSelectedPermit(detail);
       setSelectedPermitNo(permitNo);
     } catch (err: any) {
@@ -195,12 +316,29 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
   }, []);
 
   useEffect(() => {
+    if (isLoadingRoles && (!user?.roleScopes || user.roleScopes.length === 0)) {
+      return;
+    }
+    if (!isUserAdmin && closureScope.plants.length > 0 && !closureScope.plants.includes(plant)) {
+      return;
+    }
     loadPlantSummary();
-  }, [plant]);
+  }, [plant, closureScope.scopeKey, isUserAdmin, isLoadingRoles]);
 
   useEffect(() => {
+    if (isLoadingRoles && (!user?.roleScopes || user.roleScopes.length === 0)) {
+      return;
+    }
+    if (!isUserAdmin && closureScope.plants.length > 0 && !closureScope.plants.includes(plant)) {
+      return;
+    }
     loadPermits(true);
-  }, [activeTab, plant]);
+  }, [activeTab, plant, closureScope.scopeKey, isUserAdmin, isLoadingRoles]);
+
+  const visiblePermits = useMemo(
+    () => permits.filter((p) => isPermitInUserScope(p, closureScope, isUserAdmin)),
+    [permits, closureScope, isUserAdmin]
+  );
 
   useEffect(() => {
     if (initialPermitNo) {
@@ -335,15 +473,29 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
             <span className="text-slate-400 font-mono">Plant:</span>
             <select
               value={plant}
+              disabled={!isUserAdmin && closureScope.plants.length <= 1}
               onChange={(e) => setPlant(e.target.value)}
-              className="font-bold text-slate-700 bg-transparent outline-none cursor-pointer"
+              className="font-bold text-slate-700 bg-transparent outline-none cursor-pointer disabled:cursor-not-allowed"
             >
-              {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+              {filterPlantOptionsForScope(
+                buildPlantOptions({ includeAll: true, currentWerks: plant }),
+                closureScope,
+                isUserAdmin
+              ).map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
               ))}
             </select>
+            {closureScope.workCenters.length > 0 ? (
+              <span className="px-1.5 py-0.5 rounded bg-sky-100 text-[#006398] font-mono text-[10px] font-bold">
+                WC: {closureScope.workCenters.join(', ')}
+              </span>
+            ) : !isUserAdmin && !isLoadingRoles ? (
+              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[10px] font-bold">
+                WC: Unassigned
+              </span>
+            ) : null}
           </div>
 
           <button
@@ -367,8 +519,9 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
       </div>
 
       {/* KPI Metrics Dashboard Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {/* 1. Active Work */}
+        {canAcceptorTab && (
         <button
           type="button"
           onClick={() => setActiveTab('ACCEPTOR')}
@@ -387,8 +540,10 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
           </p>
           <p className="text-[10px] text-emerald-700 font-medium mt-0.5">Stage 1 · ACTV</p>
         </button>
+        )}
 
         {/* 2. Acceptor Handover */}
+        {canAcceptorTab && (
         <button
           type="button"
           onClick={() => setActiveTab('ACCEPTOR')}
@@ -407,8 +562,10 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
           </p>
           <p className="text-[10px] text-teal-700 font-medium mt-0.5">Stage 2 · To ACCL</p>
         </button>
+        )}
 
         {/* 3. Area Operator Clearance */}
+        {canAreaOperatorTab && (
         <button
           type="button"
           onClick={() => setActiveTab('AREA_OPERATOR')}
@@ -427,8 +584,10 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
           </p>
           <p className="text-[10px] text-cyan-700 font-medium mt-0.5">Stage 3 · ACCL → AROP</p>
         </button>
+        )}
 
         {/* 4. Final Issuer Closure */}
+        {canIssuerTab && (
         <button
           type="button"
           onClick={() => setActiveTab('ISSUER')}
@@ -447,6 +606,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
           </p>
           <p className="text-[10px] text-indigo-700 font-medium mt-0.5">Stage 4 · AROP → CLSD</p>
         </button>
+        )}
 
         {/* 5. Closed Permits Archive */}
         <button
@@ -472,8 +632,9 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
       {/* Tabs & Search Filter Bar */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          {/* Sub-module Navigation Tabs */}
+          {/* Sub-module Navigation Tabs (filtered by user role) */}
           <div className="flex items-center gap-1.5 flex-wrap">
+            {canAcceptorTab && (
             <button
               type="button"
               onClick={() => setActiveTab('ACCEPTOR')}
@@ -486,7 +647,9 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
               <span className="material-symbols-outlined text-[16px]">engineering</span>
               <span>1. Acceptor Handover (ACTV)</span>
             </button>
+            )}
 
+            {canAreaOperatorTab && (
             <button
               type="button"
               onClick={() => setActiveTab('AREA_OPERATOR')}
@@ -499,7 +662,9 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
               <span className="material-symbols-outlined text-[16px]">verified_user</span>
               <span>2. Area Operator Clearance (ACCL)</span>
             </button>
+            )}
 
+            {canIssuerTab && (
             <button
               type="button"
               onClick={() => setActiveTab('ISSUER')}
@@ -512,6 +677,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
               <span className="material-symbols-outlined text-[16px]">draw</span>
               <span>3. Issuer Final Closure (AROP)</span>
             </button>
+            )}
 
             <button
               type="button"
@@ -581,7 +747,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
                     <span>Loading permits for {activeTab.replace('_', ' ')}...</span>
                   </td>
                 </tr>
-              ) : permits.length === 0 ? (
+              ) : visiblePermits.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-slate-400">
                     <span className="material-symbols-outlined text-[32px] block mb-1 text-slate-300">
@@ -591,7 +757,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
                   </td>
                 </tr>
               ) : (
-                permits.map((p) => {
+                visiblePermits.map((p) => {
                   const cat = getCategoryInfo(p.PermitType);
                   const step = permitClosureApi.getClosureStep(p);
                   const isSelected = selectedPermitNo === p.Permit_No;
@@ -676,7 +842,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
         {/* Pagination Footer */}
         <div className="flex items-center justify-between text-xs text-slate-500 pt-2">
           <span>
-            Showing {permits.length} of {totalCount} permits
+            Showing {visiblePermits.length} of {totalCount} permits
           </span>
           <div className="flex items-center gap-1.5">
             <button
@@ -714,7 +880,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
           setModalPermit(null);
         }}
         permit={activeModalPermit}
-        user={user}
+        user={scopedUser}
         onSuccess={handleActionSuccess}
         onOpenPermit={onOpenPermit}
       />

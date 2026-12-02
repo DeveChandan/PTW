@@ -6,7 +6,11 @@
 export interface SapUserRoleRecord {
   SAP_USER: string;
   PTW_ROLE: string;
+  Full_Name?: string;
+  Email?: string;
   ACTIVE: boolean;
+  PLANT?: string;
+  WORKCENTER?: string;
   CREATED_BY?: string;
   CREATED_ON?: string | null;
   CREATED_AT?: string;
@@ -19,6 +23,16 @@ export interface SapUserRoleRecord {
     severity?: string;
     target?: string;
   }>;
+}
+
+/**
+ * SAP OData V4 /WorkCenter value-help record
+ * Endpoint: /sap/opu/odata4/sap/zptw_mamagement_srv/srvd_a2x/sap/zptw_services/0001/WorkCenter
+ */
+export interface WorkCenterRecord {
+  Plant: string;
+  WorkCenter: string;
+  WorkCenterDescription: string;
 }
 
 /** SAP transport representation: only the exact string "X" means active. */

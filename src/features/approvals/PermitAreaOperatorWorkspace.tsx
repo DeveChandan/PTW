@@ -11,6 +11,12 @@ import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk } from '../permits/RiskMatrix5x5Section';
 import { getTimeBand } from '../../core/ptw/approvalMatrix';
 import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
+import {
+  resolveWorkspaceScope,
+  getScopedWorkCentersForPlant,
+  isPermitInUserScope,
+  filterPlantOptionsForScope
+} from '../../core/auth/ptwAccess';
 import { CertificateActions } from '../isolation/CertificateActions';
 
 interface PermitAreaOperatorWorkspaceProps {
@@ -169,8 +175,19 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     forceRefresh = false
   ) => {
     if (!targetPlant?.trim()) return;
+    if (!isUserAdmin && areaOperatorScope.pairs.length === 0) {
+      setPlantSummary(null);
+      return;
+    }
     try {
-      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, forceRefresh, fFrom, fTo);
+      const summary = await sitePermitApi.getPlantSummary(
+        targetPlant,
+        signal,
+        forceRefresh,
+        fFrom,
+        fTo,
+        isUserAdmin ? undefined : getScopedWorkCentersForPlant(areaOperatorScope, targetPlant)
+      );
       if (!signal?.aborted) {
         setPlantSummary(summary);
       }
@@ -229,6 +246,14 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     targetDateTo = dateTo,
     targetPlant = plant
   ) => {
+    if (!isUserAdmin && areaOperatorScope.pairs.length === 0) {
+      setPermits([]);
+      setTotalCount(0);
+      setSelectedPermitNo('');
+      setSelectedPermit(null);
+      setLoadingList(false);
+      return;
+    }
     setLoadingList(true);
     try {
       if (abortControllerRef.current) {
@@ -246,6 +271,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
 
       const data = await sitePermitApi.list({
         plant: targetPlant === 'ALL' ? '' : targetPlant,
+        workCenter: isUserAdmin ? undefined : getScopedWorkCentersForPlant(areaOperatorScope, targetPlant),
         search: targetSearch,
         skip: targetOffset,
         top: targetPageSize,
@@ -261,6 +287,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
           'JobDesc',
           'AreaLoc',
           'Werks',
+          'Arbpl',
           'Erdat',
           'Erzet',
           'ValidFromD',
@@ -273,18 +300,26 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
         ],
         expand: ['_WorkType']
       });
-      setPermits(data);
-      setTotalCount(typeof data.totalCount === 'number' ? data.totalCount : data.length);
+      const scopedData = data.filter((p) => isPermitInUserScope(p, areaOperatorScope, isUserAdmin));
+      setPermits(scopedData);
+      setTotalCount(
+        areaOperatorScope.isScoped || (!isUserAdmin && areaOperatorScope.plants.length > 0)
+          ? scopedData.length
+          : (typeof data.totalCount === 'number' ? data.totalCount : scopedData.length)
+      );
       setOffset(targetOffset);
       setSapConnected(true);
 
-      // Auto-select initial or first permit if none selected
-      if (!selectedPermitNo && data.length > 0) {
-        const preferred = data.find((p) => p.Status === 'ACCP') || data[0];
+      // Auto-select initial or first in-scope permit if none selected
+      if (!selectedPermitNo && scopedData.length > 0) {
+        const preferred = scopedData.find((p) => p.Status === 'ACCP') || scopedData[0];
         if (preferred) {
           setSelectedPermitNo(preferred.Permit_No);
-          void loadPermitDetail(preferred.Permit_No, data);
+          void loadPermitDetail(preferred.Permit_No, scopedData);
         }
+      } else if (scopedData.length === 0) {
+        setSelectedPermitNo('');
+        setSelectedPermit(null);
       }
     } catch (err: unknown) {
       const isCanceled = err instanceof Error && (err.name === 'AbortError' || err.name === 'CanceledError' || (err as any).code === 'ERR_CANCELED');
@@ -321,6 +356,15 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
 
     try {
       const detail = await sitePermitApi.read(permitNo, undefined, forceRefresh);
+      if (!isPermitInUserScope(detail, areaOperatorScope, isUserAdmin)) {
+        setSelectedPermit(null);
+        setSelectedPermitNo('');
+        toast.warning(
+          `Permit ${detail.Permit_No} (${detail.Werks || '—'} / ${detail.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+          { title: 'Scope Restricted' }
+        );
+        return;
+      }
       setSelectedPermit(detail);
       setSapConnected(true);
     } catch (err: unknown) {
@@ -334,16 +378,6 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     }
   };
 
-  useEffect(() => {
-    setOffset(0);
-    void loadPermits(0, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-    void loadPlantSummary(plant, undefined, dateFrom, dateTo);
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, [plant]);
 
   useEffect(() => {
     if (selectedPermitNo) {
@@ -367,6 +401,14 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
       toast.error('You do not have the required Area Operator (PTW_AREA_OPP) role to complete this action.', {
         title: 'Authorization Required'
       });
+      return;
+    }
+
+    if (!isPermitInUserScope(selectedPermit, areaOperatorScope, isUserAdmin)) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} (${selectedPermit.Werks || '—'} / ${selectedPermit.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+        { title: 'Scope Restricted' }
+      );
       return;
     }
 
@@ -400,7 +442,9 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
       // Payload: { PermitNo: string, Comments: string }
       await permitApproverApi.executeCompleteAreaOperatorAction({
         permitNo: selectedPermit.Permit_No,
-        comments: finalComments
+        comments: finalComments,
+        plant: selectedPermit.Werks || areaOperatorScope.plant || plant,
+        workCenter: selectedPermit.Arbpl || areaOperatorScope.workCenter
       });
 
       toast.success(
@@ -438,6 +482,14 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
       return;
     }
 
+    if (!isPermitInUserScope(selectedPermit, areaOperatorScope, isUserAdmin)) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} (${selectedPermit.Werks || '—'} / ${selectedPermit.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+        { title: 'Scope Restricted' }
+      );
+      return;
+    }
+
     const finalReason = (rejectCustomComments || rejectReason).trim();
     if (!finalReason) {
       toast.warning('Please provide safety reason / justification for Area Operator rejection.', {
@@ -453,7 +505,9 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
       // Payload: { PermitNo: string, Reason: string }
       await permitApproverApi.executeRejectAreaOperatorAction({
         permitNo: selectedPermit.Permit_No,
-        reason: finalReason
+        reason: finalReason,
+        plant: selectedPermit.Werks || areaOperatorScope.plant || plant,
+        workCenter: selectedPermit.Arbpl || areaOperatorScope.workCenter
       });
 
       toast.success(
@@ -489,9 +543,6 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     setOffset(0);
     void loadPermits(0, newStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
   };
-
-  // Current page permits (already filtered and paginated server-side by SAP OData)
-  const filteredPermits = permits;
 
   // Counts for KPI Strip (Plant-wide summary from SAP with fallback)
   const pendingCount = useMemo(() => {
@@ -572,11 +623,63 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   const {
     roles: userRoles,
     displayRoles: userDisplayRoles,
+    roleScopes: liveRoleScopes,
     isLoadingRoles,
     isUserAdmin,
     hasAreaOperatorRole: hasAreaOperatorAuthorization,
     refreshRoles
   } = useUserPtwRoles(user);
+
+  const areaOperatorScope = useMemo(() => {
+    const explicitRoles = ['PTW_AREA_OPP', 'PTW_AOPR', 'PTW_AREA_OWNER', 'PTW_AREA_ROLE', 'PTW_AREA_OPP_ROLE'];
+    const hasExplicitAreaScope = liveRoleScopes.some((s) =>
+      ['PTW_AREA_OPP', 'ZPTW_AREA_OPP', 'PTW_AOPR', 'ZPTW_AOPR', 'PTW_AREA_OWNER', 'ZPTW_AREA_OWNER', 'PTW_AREA_ROLE', 'PTW_AREA_OPP_ROLE'].includes(
+        s.role.trim().toUpperCase()
+      )
+    );
+    const targetRoles = hasExplicitAreaScope ? explicitRoles : [...explicitRoles, 'PTW_ISSU', 'PTW_ISSUER'];
+    return resolveWorkspaceScope(user ? { ...user, roleScopes: liveRoleScopes } : null, targetRoles, isUserAdmin);
+  }, [user, liveRoleScopes, isUserAdmin]);
+
+  useEffect(() => {
+    if (!isUserAdmin && areaOperatorScope.plants.length > 0 && !areaOperatorScope.plants.includes(plant)) {
+      setPlant(areaOperatorScope.plant);
+    }
+  }, [isUserAdmin, areaOperatorScope.plant, areaOperatorScope.plants, plant]);
+
+  const isSelectedInScope = useMemo(
+    () => isPermitInUserScope(selectedPermit, areaOperatorScope, isUserAdmin),
+    [selectedPermit, areaOperatorScope, isUserAdmin]
+  );
+
+  useEffect(() => {
+    if (!isLoadingRoles && selectedPermit && !isSelectedInScope) {
+      setSelectedPermit(null);
+      setSelectedPermitNo('');
+    }
+  }, [isLoadingRoles, selectedPermit, isSelectedInScope]);
+
+  useEffect(() => {
+    if (isLoadingRoles && (!user?.roleScopes || user.roleScopes.length === 0)) {
+      return;
+    }
+    if (!isUserAdmin && areaOperatorScope.plants.length > 0 && !areaOperatorScope.plants.includes(plant)) {
+      return;
+    }
+    setOffset(0);
+    void loadPermits(0, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
+    void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [plant, areaOperatorScope.scopeKey, isUserAdmin, isLoadingRoles]);
+
+  // Strictly filter permits by Area Operator's assigned Plant + Work Center
+  const filteredPermits = useMemo(() => {
+    return permits.filter((p) => isPermitInUserScope(p, areaOperatorScope, isUserAdmin));
+  }, [permits, areaOperatorScope, isUserAdmin]);
 
   // Checklist counts
   const checkedCount = [checkAreaClear, checkSimopsEvaluated, checkProcessDepressurized, checkEmergencyRoutes].filter(Boolean).length;
@@ -794,15 +897,29 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
               <span className="font-bold text-slate-700">Plant:</span>
               <select
                 value={plant}
+                disabled={!isUserAdmin && areaOperatorScope.plants.length <= 1}
                 onChange={(e) => setPlant(e.target.value)}
-                className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer"
+                className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer disabled:cursor-not-allowed"
               >
-                {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                {filterPlantOptionsForScope(
+                  buildPlantOptions({ includeAll: true, currentWerks: plant }),
+                  areaOperatorScope,
+                  isUserAdmin
+                ).map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
                 ))}
               </select>
+              {areaOperatorScope.workCenters.length > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-sky-100 text-[#006398] font-mono text-[10px] font-bold">
+                  WC: {areaOperatorScope.workCenters.join(', ')}
+                </span>
+              ) : !isUserAdmin && !isLoadingRoles ? (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[10px] font-bold">
+                  WC: Unassigned
+                </span>
+              ) : null}
             </div>
 
             <button
@@ -1725,6 +1842,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                               !isReadyForClearance ||
                               !isChecklistComplete ||
                               !hasAreaOperatorAuthorization ||
+                              !isSelectedInScope ||
                               Boolean(areaClearanceReadiness && !areaClearanceReadiness.isGasSafe)
                             }
                             onClick={handleCompleteAreaOperator}
@@ -1769,7 +1887,7 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
 
                           <button
                             type="button"
-                            disabled={submitting || !hasAreaOperatorAuthorization}
+                            disabled={submitting || !hasAreaOperatorAuthorization || !isSelectedInScope}
                             onClick={() => setShowRejectModal(true)}
                             className="py-3 px-4 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                             title={

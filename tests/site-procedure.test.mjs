@@ -631,6 +631,14 @@ test('Section D reference fields mapping to _Safety.ReferenceNo reject values ov
   const okPlan = completePlan();
   okPlan.fields.JSA1 = '123456789012345678901234567890'; // exactly 30 chars
   assert.doesNotThrow(() => preparePermitCreate(payload('HOT', okPlan)));
+
+  // RESC supports up to 255 characters in _Safety.Remarks (with header RiggingPlanRescuePlan capped at 100 chars)
+  const longRescuePlan = completePlan();
+  longRescuePlan.fields.RESC = 'R'.repeat(255);
+  const rescuePayload = payload('CONF', longRescuePlan);
+  rescuePayload.RiggingPlanRescuePlan = longRescuePlan.fields.RESC.slice(0, 100);
+  const preparedRescue = preparePermitCreate(rescuePayload);
+  assert.equal(preparedRescue._Safety.find(r => r.ItemCode === 'RESC').Remarks.length, 255);
 });
 
 

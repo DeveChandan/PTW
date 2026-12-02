@@ -2,7 +2,8 @@ import odataClient from '../odataClient';
 import { ODATA_ENTITIES, buildODataQuery } from '../odataEndpoints';
 import { PermitAuditEntry } from '../../types/ptw.types';
 import { ODataCollectionResponse } from '../../types/odata.types';
-import { SapUserRoleRecord, SapUserRoleResponse, PFCGUserRecord } from '../../types/admin.types';
+import { SapUserRoleRecord, SapUserRoleResponse, PFCGUserRecord, WorkCenterRecord } from '../../types/admin.types';
+import { authApi } from './auth.api';
 
 export interface PlantMasterRecord {
   PlantId: string;
@@ -61,6 +62,70 @@ export const adminApi = {
   },
 
   /**
+   * Retrieves distinct Work Centers from SAP /WorkCenter entity set using OData V4 $apply groupby.
+   * Follows @odata.nextLink if more than 250 records exist.
+   */
+  async getWorkCenters(plant?: string, signal?: AbortSignal): Promise<WorkCenterRecord[]> {
+    const cleanPlant = plant?.trim().toUpperCase().replace(/'/g, "''");
+    const applyExpr = cleanPlant
+      ? `filter(Plant eq '${cleanPlant}')/groupby((Plant,WorkCenter,WorkCenterDescription))`
+      : 'groupby((Plant,WorkCenter,WorkCenterDescription))';
+
+    const queryParams: Record<string, string> = {
+      '$apply': applyExpr,
+      '$orderby': 'WorkCenter asc',
+      '$top': '250',
+      '$count': 'true',
+    };
+
+    const allRows: WorkCenterRecord[] = [];
+    let nextUrl: string | null = ODATA_ENTITIES.WORK_CENTER;
+    let params: Record<string, string> | undefined = queryParams;
+    let page = 0;
+
+    while (nextUrl && page < 20) {
+      page += 1;
+      const currentUrl: string = nextUrl;
+      const response = await odataClient.get<
+        ODataCollectionResponse<WorkCenterRecord> & { '@odata.nextLink'?: string }
+      >(currentUrl, {
+        params,
+        signal,
+        timeout: 15000,
+      });
+
+      if (!Array.isArray(response.data?.value)) {
+        throw new Error('SAP returned an invalid WorkCenter response.');
+      }
+
+      for (const wc of response.data.value) {
+        allRows.push({
+          Plant: (wc.Plant || '').trim(),
+          WorkCenter: (wc.WorkCenter || '').trim(),
+          WorkCenterDescription: (wc.WorkCenterDescription || '').trim(),
+        });
+      }
+
+      const rawNext = response.data['@odata.nextLink'];
+      if (rawNext) {
+        const idx = rawNext.indexOf(ODATA_ENTITIES.WORK_CENTER);
+        nextUrl = idx >= 0 ? rawNext.slice(idx) : rawNext;
+        params = undefined;
+      } else {
+        nextUrl = null;
+      }
+    }
+
+    const seen = new Set<string>();
+    return allRows.filter((wc) => {
+      const key = `${wc.Plant}::${wc.WorkCenter}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  },
+
+  /**
    * Retrieves all SAP User Roles from /UserRole entity set with optional filtering
    */
   async getUserRoles(params?: UserRoleFilterParams): Promise<SapUserRoleRecord[]> {
@@ -99,17 +164,40 @@ export const adminApi = {
   async createUserRole(payload: {
     SAP_USER: string;
     PTW_ROLE: string;
+    Full_Name?: string;
+    Email?: string;
     ACTIVE?: boolean | string;
+    PLANT?: string;
+    WORKCENTER?: string;
   }): Promise<SapUserRoleRecord> {
     const cleanUser = payload.SAP_USER.trim().toUpperCase();
     const cleanRole = payload.PTW_ROLE.trim().toUpperCase();
+    const cleanFullName = (payload.Full_Name || '').trim().slice(0, 40);
+    const cleanEmail = (payload.Email || '').trim();
+    const cleanPlant = (payload.PLANT || '').trim().toUpperCase();
+    const cleanWorkCenter = (payload.WORKCENTER || '').trim().toUpperCase();
     const isActiveBool = payload.ACTIVE === true || payload.ACTIVE === 'X';
 
     const response = await odataClient.post<SapUserRoleResponse>(ODATA_ENTITIES.USER_ROLE, {
-      SAP_USER: cleanUser, PTW_ROLE: cleanRole, ACTIVE: isActiveBool ? 'X' : ''
+      SAP_USER: cleanUser,
+      PTW_ROLE: cleanRole,
+      Full_Name: cleanFullName,
+      Email: cleanEmail,
+      ACTIVE: isActiveBool ? 'X' : '',
+      PLANT: cleanPlant,
+      WORKCENTER: cleanWorkCenter,
     });
+    authApi.clearUserRolesCache(cleanUser);
     return response.data ? { ...response.data, ACTIVE: response.data.ACTIVE === 'X' }
-      : { SAP_USER: cleanUser, PTW_ROLE: cleanRole, ACTIVE: isActiveBool };
+      : {
+          SAP_USER: cleanUser,
+          PTW_ROLE: cleanRole,
+          Full_Name: cleanFullName,
+          Email: cleanEmail,
+          ACTIVE: isActiveBool,
+          PLANT: cleanPlant,
+          WORKCENTER: cleanWorkCenter,
+        };
   },
 
   /**
@@ -126,6 +214,7 @@ export const adminApi = {
     const isActiveBool = active === true || active === 'X';
     const entityKey = `UserRole(SAP_USER='${cleanUser.replace(/'/g, "''")}',PTW_ROLE='${cleanRole.replace(/'/g, "''")}')`;
     const response = await odataClient.patch<SapUserRoleResponse>(entityKey, { ACTIVE: isActiveBool ? 'X' : '' });
+    authApi.clearUserRolesCache(cleanUser);
     return response.data ? { ...response.data, ACTIVE: response.data.ACTIVE === 'X' }
       : { SAP_USER: cleanUser, PTW_ROLE: cleanRole, ACTIVE: isActiveBool };
   },
@@ -138,6 +227,7 @@ export const adminApi = {
     const cleanRole = ptwRole.trim().toUpperCase();
     const entityKey = `UserRole(SAP_USER='${cleanUser.replace(/'/g, "''")}',PTW_ROLE='${cleanRole.replace(/'/g, "''")}')`;
     await odataClient.delete(entityKey);
+    authApi.clearUserRolesCache(cleanUser);
     return true;
   },
 
@@ -147,23 +237,58 @@ export const adminApi = {
    */
   async updateUserRole(
     oldRecord: { SAP_USER: string; PTW_ROLE: string },
-    newRecord: { SAP_USER: string; PTW_ROLE: string; ACTIVE: boolean }
+    newRecord: {
+      SAP_USER: string;
+      PTW_ROLE: string;
+      Full_Name?: string;
+      Email?: string;
+      ACTIVE: boolean;
+      PLANT?: string;
+      WORKCENTER?: string;
+    }
   ): Promise<SapUserRoleRecord> {
     const oldUser = oldRecord.SAP_USER.trim().toUpperCase();
     const oldRole = oldRecord.PTW_ROLE.trim().toUpperCase();
     const newUser = newRecord.SAP_USER.trim().toUpperCase();
     const newRole = newRecord.PTW_ROLE.trim().toUpperCase();
+    const cleanFullName = (newRecord.Full_Name || '').trim().slice(0, 40);
+    const cleanEmail = (newRecord.Email || '').trim();
+    const cleanPlant = (newRecord.PLANT || '').trim().toUpperCase();
+    const cleanWorkCenter = (newRecord.WORKCENTER || '').trim().toUpperCase();
 
-    // If key has not changed, perform PATCH on ACTIVE status
+    // If key has not changed, perform PATCH with updated attributes
     if (oldUser === newUser && oldRole === newRole) {
-      return this.updateUserRoleStatus(newUser, newRole, newRecord.ACTIVE);
+      const entityKey = `UserRole(SAP_USER='${newUser.replace(/'/g, "''")}',PTW_ROLE='${newRole.replace(/'/g, "''")}')`;
+      const response = await odataClient.patch<SapUserRoleResponse>(entityKey, {
+        ACTIVE: newRecord.ACTIVE ? 'X' : '',
+        Full_Name: cleanFullName,
+        Email: cleanEmail,
+        PLANT: cleanPlant,
+        WORKCENTER: cleanWorkCenter,
+      });
+      authApi.clearUserRolesCache(newUser);
+      return response.data
+        ? { ...response.data, ACTIVE: response.data.ACTIVE === 'X' }
+        : {
+            SAP_USER: newUser,
+            PTW_ROLE: newRole,
+            Full_Name: cleanFullName,
+            Email: cleanEmail,
+            ACTIVE: newRecord.ACTIVE,
+            PLANT: cleanPlant,
+            WORKCENTER: cleanWorkCenter,
+          };
     }
 
     // Key has changed: Create new record and delete obsolete key record in SAP
     const created = await this.createUserRole({
       SAP_USER: newUser,
       PTW_ROLE: newRole,
-      ACTIVE: newRecord.ACTIVE
+      Full_Name: cleanFullName,
+      Email: cleanEmail,
+      ACTIVE: newRecord.ACTIVE,
+      PLANT: cleanPlant,
+      WORKCENTER: cleanWorkCenter,
     });
 
     await this.deleteUserRole(oldUser, oldRole);

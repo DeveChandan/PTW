@@ -74,7 +74,7 @@ export function SiteProcedureStep({
           theme="blue"
           sectionTag="COMPLIANCE"
           title="Active Work Categories & Compliance Checklists"
-          subtitle="Work categories configured in Section 2.1 (General Details). Review and verify mandatory corporate safety checklists below before field authorization."
+          subtitle="Work categories configured in Section 2.1 (General Details). Optional at creation — if left blank, the Work Center Permit Acceptor will complete these checklists before accepting the permit."
           icon="checklist"
           badge={
             <span className="px-2 py-0.5 rounded-full font-mono text-[11px] font-bold bg-blue-100 text-[#006398]">
@@ -479,7 +479,9 @@ export function SiteProcedureStep({
               const isDateTime = 'datetime' in field;
               const isPhone = field.code === 'FWCT' || field.code === 'SBCT' || ('phone' in field && Boolean((field as any).phone));
               const isReference = 'reference' in field && Boolean((field as any).reference);
-              const maxLen = isPhone ? 16 : 'user' in field ? 12 : isReference ? 30 : 255;
+              const hasCharCounter = isReference || field.code === 'RESC';
+              const charLimit = isReference ? 30 : 255;
+              const maxLen = isPhone ? 16 : 'user' in field ? 12 : hasCharCounter ? charLimit : 255;
               let value = plan.fields[field.code] || '';
               if (field.code === 'FWNM' && !value && plan.fields.FWAT) value = plan.fields.FWAT;
               if (field.code === 'SBNM' && !value && plan.fields.STBY) value = plan.fields.STBY;
@@ -489,7 +491,7 @@ export function SiteProcedureStep({
               const phoneValidation = isPhone ? validatePhoneNumber(phoneTrimmed, false) : { isValid: true, digitCount: 0 };
               const isPhoneValid = !hasPhoneInput || phoneValidation.isValid;
               const refLength = value.trim().length;
-              const isRefTooLong = isReference && refLength > 30;
+              const isRefTooLong = hasCharCounter && refLength > charLimit;
 
               let placeholder = `Enter ${field.label.toLowerCase()}...`;
               if (field.code === 'FWNM') placeholder = 'Enter fire watch person name (Mandatory for Hot Work)...';
@@ -529,20 +531,24 @@ export function SiteProcedureStep({
                             : '10 digits (default: 0)'}
                         </span>
                       )}
-                      {isReference && (
+                      {hasCharCounter && (
                         <span
                           className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold ${
                             isRefTooLong
                               ? 'bg-rose-100 text-rose-700'
-                              : refLength >= 26
+                              : refLength >= charLimit - 4
                               ? 'bg-amber-100 text-amber-800'
                               : refLength > 0
                               ? 'bg-sky-100 text-[#006398]'
                               : 'bg-slate-100 text-slate-500'
                           }`}
-                          title="SAP _Safety.ReferenceNo maximum length is 30 characters"
+                          title={
+                            isReference
+                              ? 'SAP _Safety.ReferenceNo maximum length is 30 characters'
+                              : 'Maximum length is 255 characters'
+                          }
                         >
-                          {refLength > 0 ? `${refLength}/30 chars` : 'Max 30 chars'}
+                          {refLength > 0 ? `${refLength}/${charLimit} chars` : `Max ${charLimit} chars`}
                         </span>
                       )}
                       <span className="font-mono text-[10px] text-slate-400">
@@ -592,7 +598,7 @@ export function SiteProcedureStep({
                     <p className="mt-1 text-[11px] text-rose-600 font-sans flex items-center gap-1">
                       <span className="material-symbols-outlined text-[13px]">error</span>
                       <span>
-                        Exceeds SAP ReferenceNo limit (max 30 characters). Shorten by {refLength - 30} character{refLength - 30 === 1 ? '' : 's'}.
+                        Exceeds maximum limit (max {charLimit} characters). Shorten by {refLength - charLimit} character{refLength - charLimit === 1 ? '' : 's'}.
                       </span>
                     </p>
                   )}
@@ -640,33 +646,97 @@ export function SiteProcedureStep({
       </SectionCard>
 
       {/* SECTION E: Job & Equipment Preparation */}
+      {(() => {
+        const prepItems = preparationsFor(types);
+        const reviewedCount = prepItems.filter((i) =>
+          ['YES', 'NO', 'NA'].includes(plan.checks[i.code]?.response || '')
+        ).length;
+        const isAllReviewed = prepItems.length > 0 && reviewedCount === prepItems.length;
+        const bulkOptions = [
+          {
+            value: 'YES' as const,
+            label: 'All Reported complete',
+            activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+            inactiveClass: 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300',
+          },
+          {
+            value: 'NO' as const,
+            label: 'All Outstanding',
+            activeClass: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+            inactiveClass: 'bg-white text-rose-800 border-rose-200 hover:bg-rose-50 hover:border-rose-300',
+          },
+          {
+            value: 'NA' as const,
+            label: 'All Not applicable',
+            activeClass: 'bg-slate-700 text-white border-slate-700 shadow-xs',
+            inactiveClass: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300',
+          },
+        ];
+
+        const applyBulkResponse = (response: 'YES' | 'NO' | 'NA') => {
+          const allAlreadySelected =
+            prepItems.length > 0 &&
+            prepItems.every((item) => plan.checks[item.code]?.response === response);
+          const nextResponse = allAlreadySelected ? '' : response;
+          const nextChecks = { ...plan.checks };
+          for (const item of prepItems) {
+            const existing = nextChecks[item.code] || { response: '', remarks: '' };
+            nextChecks[item.code] = {
+              ...existing,
+              response: nextResponse,
+            };
+          }
+          onChange({
+            ...plan,
+            checks: nextChecks,
+          });
+        };
+
+        return (
       <SectionCard
         theme="rose"
         sectionTag="SECTION E"
         title="Job & Equipment Preparation *"
         subtitle="“Reported complete” is a requester statement awaiting field verification. All checks must be reviewed (YES, NO, or NA with mandatory justification)."
         icon="checklist_rtl"
-        badge={(() => {
-          const items = preparationsFor(types);
-          const reviewedCount = items.filter((i) =>
-            ['YES', 'NO', 'NA'].includes(plan.checks[i.code]?.response || '')
-          ).length;
-          const isAllReviewed = items.length > 0 && reviewedCount === items.length;
-          return (
-            <span
-              className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${
-                isAllReviewed
-                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                  : 'bg-rose-100 text-rose-800 border-rose-300'
-              }`}
-            >
-              {reviewedCount}/{items.length} Checks Reviewed {isAllReviewed ? '✓' : '*'}
-            </span>
-          );
-        })()}
+        badge={
+          <span
+            className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${
+              isAllReviewed
+                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                : 'bg-rose-100 text-rose-800 border-rose-300'
+            }`}
+          >
+            {reviewedCount}/{prepItems.length} Checks Reviewed {isAllReviewed ? '✓' : '*'}
+          </span>
+        }
+        actions={
+          prepItems.length > 0 ? (
+            <div role="group" aria-label="Bulk set Job & Equipment Preparation checks" className="flex flex-wrap items-center gap-1.5">
+              {bulkOptions.map((opt) => {
+                const isAllSelected = prepItems.every(
+                  (item) => plan.checks[item.code]?.response === opt.value
+                );
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={isAllSelected}
+                    onClick={() => applyBulkResponse(opt.value)}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer select-none whitespace-nowrap ${
+                      isAllSelected ? opt.activeClass : opt.inactiveClass
+                    }`}
+                  >
+                    {isAllSelected ? `✓ ${opt.label}` : opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : undefined
+        }
       >
         <div id="procedure-prep-checklist" className="space-y-3">
-          {preparationsFor(types).map((item) => {
+          {prepItems.map((item) => {
             const check = plan.checks[item.code] || { response: '', remarks: '' };
             const responseOptions = [
               {
@@ -791,6 +861,8 @@ export function SiteProcedureStep({
           })}
         </div>
       </SectionCard>
+        );
+      })()}
 
       {/* Lifecycle Guidance & Mandatory Clarifications */}
       <ProcedureGuidance />

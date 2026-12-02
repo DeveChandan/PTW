@@ -4,8 +4,10 @@ import type { SapUser } from '../../core/auth/sapAuthContext';
 import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/types/ptw.types';
 import {
   permitClosureApi,
+  CLOSURE_ROLES,
   type ClosureWorkflowStep
 } from '../../core/api/modules/permitClosure.api';
+import { resolveWorkspaceScope, isPermitInUserScope } from '../../core/auth/ptwAccess';
 import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
 import { toast } from '../../shared/context/ToastContext';
 
@@ -194,7 +196,18 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
   const allChecklistConfirmed = config.checklistItems.length === 0 ||
     config.checklistItems.every((_, idx) => Boolean(checkedItems[idx]));
 
-  const canSubmit = isAuthorized && allChecklistConfirmed && comments.trim().length > 0 && !submitting;
+  const upperRoles = (user?.roles || []).map((r) => r.toUpperCase());
+  const isAdminUser = upperRoles.includes('PTW_ADMIN') || upperRoles.includes('ZPTW_ADMIN');
+  const stepRoles =
+    currentStep === 'WORK_COMPLETION' || currentStep === 'ACCEPTOR_CLOSURE'
+      ? CLOSURE_ROLES.ACCEPTOR
+      : currentStep === 'AREA_OPERATOR'
+      ? CLOSURE_ROLES.AREA_OPERATOR
+      : CLOSURE_ROLES.ISSUER;
+  const modalScope = resolveWorkspaceScope(user, stepRoles, isAdminUser);
+  const isPermitInScope = isPermitInUserScope(permit, modalScope, isAdminUser);
+
+  const canSubmit = isAuthorized && isPermitInScope && allChecklistConfirmed && comments.trim().length > 0 && !submitting;
 
   const handleSelectAll = (select: boolean) => {
     const updated: Record<number, boolean> = {};
@@ -210,6 +223,12 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
 
   const handleExecute = async () => {
     if (!permit.Permit_No) return;
+    if (!isPermitInScope) {
+      setSubmissionError(
+        `Permit ${permit.Permit_No} (${permit.Werks || '—'} / ${permit.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`
+      );
+      return;
+    }
     setSubmitting(true);
     setSubmissionError(null);
 
@@ -228,7 +247,9 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
         case 'ACCEPTOR_CLOSURE':
           result = await permitClosureApi.completeAcceptorClosure({
             permitNo: permit.Permit_No,
-            comments: comments.trim()
+            comments: comments.trim(),
+            plant: permit.Werks || user?.plant || '',
+            workCenter: permit.Arbpl || user?.workCenter || ''
           });
           toast.success(result.message || 'Acceptor handover confirmed in SAP (ACCL).');
           break;
@@ -236,7 +257,9 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
         case 'AREA_OPERATOR':
           result = await permitClosureApi.completeAreaOperatorClosure({
             permitNo: permit.Permit_No,
-            comments: comments.trim()
+            comments: comments.trim(),
+            plant: permit.Werks || user?.plant || '',
+            workCenter: permit.Arbpl || user?.workCenter || ''
           });
           toast.success(result.message || 'Area Operator clearance confirmed in SAP (AROP).');
           break;

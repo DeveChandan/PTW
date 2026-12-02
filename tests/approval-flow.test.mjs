@@ -1171,3 +1171,275 @@ test('getCurrentShiftLabel maps site shift hours accurately (09:00-17:30 Day, 17
   assert.equal(getCurrentShiftLabel(new Date(2026, 10, 27, 2, 15)), 'Night Shift (23:00–09:00)');
 });
 
+test('permitApproverApi saves _CHK checklist rows and manages _Worker rows via RAP child associations', async () => {
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+
+  const result = await build({
+    stdin: {
+      contents: `
+        export { permitApproverApi } from './src/core/api/modules/permitApprover.api';
+        export { odataClient } from './src/core/api/odataClient';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+
+  const { permitApproverApi, odataClient } = compiled.exports;
+  const instance = odataClient.instance;
+  const originalAdapter = instance.defaults.adapter;
+  const originalCsrf = odataClient.csrfToken;
+  odataClient.csrfToken = 'test-mock-csrf-token';
+  const calls = [];
+
+  instance.defaults.adapter = async (config) => {
+    calls.push({
+      method: config.method,
+      url: config.url,
+      data: config.data ? JSON.parse(config.data) : undefined
+    });
+    return {
+      data: config.data ? JSON.parse(config.data) : {},
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config
+    };
+  };
+
+  try {
+    await permitApproverApi.savePermitChecklist(
+      'PTW0000101',
+      [
+        { QuestionnaireId: 'Q001', PermitType: 'HOT', Answer: 'YES', Remarks: 'Verified' },
+        { QuestionnaireId: 'Q002', PermitType: 'HOT', Answer: 'NA', Remarks: 'Not needed' }
+      ]
+    );
+
+    assert.equal(calls[0].method, 'post');
+    assert.equal(calls[0].url, "PermitInfo(Permit_No='PTW0000101')/_CHK");
+    assert.equal(calls[0].data.QuestionnaireId, 'Q001');
+    assert.equal(calls[0].data.Answer, 'YES');
+
+    assert.equal(calls[1].method, 'post');
+    assert.equal(calls[1].url, "PermitInfo(Permit_No='PTW0000101')/_CHK");
+    assert.equal(calls[1].data.QuestionnaireId, 'Q002');
+
+    await permitApproverApi.addPermitWorker('PTW0000101', {
+      ItemNo: '1',
+      WorkerTypeCode: 'CONT',
+      WorkerName: 'Ramesh Patel',
+      PhoneNo: '9825012345',
+      ContractorId: '',
+      ContractorName: 'ABC Mech',
+      EmpId: '',
+      Shift: 'G'
+    });
+    assert.equal(calls[2].method, 'post');
+    assert.equal(calls[2].url, "PermitInfo(Permit_No='PTW0000101')/_Worker");
+    assert.equal(calls[2].data.WorkerName, 'Ramesh Patel');
+
+    await permitApproverApi.deletePermitWorker('PTW0000101', '1');
+    assert.equal(calls[3].method, 'delete');
+    assert.equal(calls[3].url, "Worker(PermitNo='PTW0000101',ItemNo='1')");
+  } finally {
+    instance.defaults.adapter = originalAdapter;
+    odataClient.csrfToken = originalCsrf;
+  }
+});
+
+test('resolveWorkspaceScope, sitePermitApi Arbpl filter, and approval/closure Plant & WorkCenter payloads work cleanly', async () => {
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+
+  const result = await build({
+    stdin: {
+      contents: `
+        export { resolveWorkspaceScope, getScopedWorkCentersForPlant, extractUserRoleScopes, isPermitInUserScope, filterPlantOptionsForScope } from './src/core/auth/ptwAccess';
+        export { sitePermitApi } from './src/core/api/modules/sitePermit.api';
+        export { permitApproverApi } from './src/core/api/modules/permitApprover.api';
+        export { permitClosureApi } from './src/core/api/modules/permitClosure.api';
+        export { odataClient } from './src/core/api/odataClient';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+
+  const { resolveWorkspaceScope, getScopedWorkCentersForPlant, extractUserRoleScopes, isPermitInUserScope, filterPlantOptionsForScope, sitePermitApi, permitApproverApi, permitClosureApi, odataClient } = compiled.exports;
+
+  const user = {
+    plant: '1002',
+    workCenter: 'DMEC-TF3',
+    workCenters: ['DMEC-TF3'],
+    roleScopes: [
+      { role: 'PTW_ACCP', plant: '1002', workCenter: 'DMEC-TF3' },
+      { role: 'PTW_APPR1', plant: '1001', workCenter: 'ELEC-01' }
+    ]
+  };
+
+  const accpScope = resolveWorkspaceScope(user, ['PTW_ACCP'], false);
+  assert.equal(accpScope.plant, '1002');
+  assert.deepEqual(accpScope.workCenters, ['DMEC-TF3']);
+  assert.equal(accpScope.isScoped, true);
+
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-TF3' }, accpScope, false), true);
+  assert.equal(isPermitInUserScope({ Werks: '1001', Arbpl: 'DMEC-TF3' }, accpScope, false), false);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'ELEC-01' }, accpScope, false), false);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: '' }, accpScope, false), false);
+
+  const restrictedPlants = filterPlantOptionsForScope(
+    [
+      { value: '1001', label: '1001' },
+      { value: '1002', label: '1002' },
+      { value: 'ALL', label: 'All Plants' }
+    ],
+    accpScope,
+    false
+  );
+  assert.deepEqual(restrictedPlants, [{ value: '1002', label: '1002' }]);
+
+  const adminScope = resolveWorkspaceScope(user, ['PTW_ACCP'], true);
+  assert.equal(adminScope.isScoped, false);
+  assert.deepEqual(adminScope.workCenters, []);
+  assert.equal(isPermitInUserScope({ Werks: '1001', Arbpl: 'ELEC-01' }, adminScope, true), true);
+
+  // Strict Plant+WorkCenter pairing: same plant + different WC & cross-plant/WC combinations must fail
+  const multiPairUser = {
+    plant: '1002',
+    roleScopes: extractUserRoleScopes(
+      [
+        { SAP_USER: 'U1', PTW_ROLE: 'PTW_APPR1', ACTIVE: 'X', PLANT: '1002', WORKCENTER: 'DMEC-CA' },
+        { SAP_USER: 'U1', PTW_ROLE: 'PTW_APPR2', ACTIVE: 'X', PLANT: '1001', WORKCENTER: 'DMEC-CMS' },
+        { SAP_USER: 'U1', PTW_ROLE: 'PTW_ISSU', ACTIVE: 'X', PLANT: '1002', WORKCENTER: 'DMEC-CMS' }
+      ],
+      'U1'
+    )
+  };
+  const apprPairScope = resolveWorkspaceScope(multiPairUser, ['PTW_APPR1', 'PTW_APPR2'], false);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-CA' }, apprPairScope, false), true);
+  assert.equal(isPermitInUserScope({ Werks: '1001', Arbpl: 'DMEC-CMS' }, apprPairScope, false), true);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-CMS' }, apprPairScope, false), false);
+  assert.equal(isPermitInUserScope({ Werks: '1001', Arbpl: 'DMEC-CA' }, apprPairScope, false), false);
+  assert.deepEqual(getScopedWorkCentersForPlant(apprPairScope, '1002'), ['DMEC-CA']);
+  assert.deepEqual(getScopedWorkCentersForPlant(apprPairScope, '1001'), ['DMEC-CMS']);
+
+  // Fail-closed: blank WORKCENTER must NEVER unlock all work centers for non-admin users
+  const blankWcUser = {
+    plant: '1002',
+    roleScopes: extractUserRoleScopes(
+      [
+        { SAP_USER: 'U2', PTW_ROLE: 'PTW_APPR1', ACTIVE: 'X', PLANT: '1002', WORKCENTER: 'DMEC-CA' },
+        { SAP_USER: 'U2', PTW_ROLE: 'PTW_APPR2', ACTIVE: 'X', PLANT: '1002', WORKCENTER: '' },
+        { SAP_USER: 'U2', PTW_ROLE: 'PTW_ACCP', ACTIVE: 'X', PLANT: '1002', WORKCENTER: '' }
+      ],
+      'U2'
+    )
+  };
+  const blankApprScope = resolveWorkspaceScope(blankWcUser, ['PTW_APPR1', 'PTW_APPR2'], false);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-CA' }, blankApprScope, false), true);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-CMS' }, blankApprScope, false), false);
+  assert.deepEqual(getScopedWorkCentersForPlant(blankApprScope, '1002'), ['DMEC-CA']);
+
+  const blankAccpScope = resolveWorkspaceScope(blankWcUser, ['PTW_ACCP', 'PTW_ACCEPTOR'], false);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-CA' }, blankAccpScope, false), false);
+  assert.equal(isPermitInUserScope({ Werks: '1002', Arbpl: 'DMEC-CMS' }, blankAccpScope, false), false);
+  assert.deepEqual(getScopedWorkCentersForPlant(blankAccpScope, '1002'), []);
+  assert.deepEqual(
+    filterPlantOptionsForScope([{ value: '1002', label: '1002' }, { value: 'ALL', label: 'All Plants' }], blankAccpScope, false),
+    []
+  );
+
+  const instance = odataClient.instance;
+  const originalAdapter = instance.defaults.adapter;
+  const originalCsrf = odataClient.csrfToken;
+  odataClient.csrfToken = 'test-mock-csrf-token';
+  const calls = [];
+
+  instance.defaults.adapter = async (config) => {
+    calls.push({
+      method: config.method,
+      url: config.url,
+      data: config.data ? JSON.parse(config.data) : undefined
+    });
+    return {
+      data: config.method === 'get' ? { value: [] } : (config.data ? JSON.parse(config.data) : {}),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config
+    };
+  };
+
+  try {
+    await sitePermitApi.list({ plant: '1002', workCenter: 'DMEC-TF3', top: 10 });
+    const decodedListUrl = decodeURIComponent(calls[0].url.replace(/\+/g, ' '));
+    assert.match(decodedListUrl, /Werks eq '1002'/);
+    assert.match(decodedListUrl, /Arbpl eq 'DMEC-TF3'/);
+
+    await permitApproverApi.executeApproveAction({
+      permitNo: 'PTW0000101',
+      comments: 'Approved',
+      plant: '1002',
+      workCenter: 'DMEC-TF3'
+    });
+    assert.equal(calls[1].data.Plant, '1002');
+    assert.equal(calls[1].data.WorkCenter, 'DMEC-TF3');
+
+    await permitApproverApi.executeAcceptPermitAction({
+      permitNo: 'PTW0000101',
+      comments: 'Accepted',
+      plant: '1002',
+      workCenter: 'DMEC-TF3'
+    });
+    assert.equal(calls[2].data.Plant, '1002');
+    assert.equal(calls[2].data.WorkCenter, 'DMEC-TF3');
+
+    await permitApproverApi.executeCompleteAreaOperatorAction({
+      permitNo: 'PTW0000101',
+      comments: 'Cleared',
+      plant: '1002',
+      workCenter: 'DMEC-TF3'
+    });
+    assert.equal(calls[3].data.Plant, '1002');
+    assert.equal(calls[3].data.WorkCenter, 'DMEC-TF3');
+
+    await permitClosureApi.completeAcceptorClosure({
+      permitNo: 'PTW0000101',
+      comments: 'Closed by acceptor',
+      plant: '1002',
+      workCenter: 'DMEC-TF3'
+    });
+    assert.equal(calls[4].data.Plant, '1002');
+    assert.equal(calls[4].data.WorkCenter, 'DMEC-TF3');
+  } finally {
+    instance.defaults.adapter = originalAdapter;
+    odataClient.csrfToken = originalCsrf;
+  }
+});
+

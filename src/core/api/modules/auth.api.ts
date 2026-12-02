@@ -17,7 +17,15 @@ export interface SapStartupInfo {
 /**
  * Module API: SAP Authentication, Identity & User Roles
  */
-const userRoleCache = new Map<string, { timestamp: number; data: Array<{ SAP_USER: string; PTW_ROLE: string; ACTIVE: string }> }>();
+export interface AuthUserRoleEntry {
+  SAP_USER: string;
+  PTW_ROLE: string;
+  ACTIVE: string;
+  PLANT?: string;
+  WORKCENTER?: string;
+}
+
+const userRoleCache = new Map<string, { timestamp: number; data: AuthUserRoleEntry[] }>();
 const USER_ROLE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const authApi = {
@@ -120,11 +128,7 @@ export const authApi = {
     client: string = getDefaultSapClient(),
     signal?: AbortSignal,
     forceRefresh = false
-  ): Promise<Array<{
-    SAP_USER: string;
-    PTW_ROLE: string;
-    ACTIVE: string;
-  }>> {
+  ): Promise<AuthUserRoleEntry[]> {
     const cleanId = userId.trim().toUpperCase();
     if (!forceRefresh) {
       const cached = userRoleCache.get(cleanId);
@@ -133,9 +137,7 @@ export const authApi = {
       }
     }
 
-    const response = await odataClient.get<ODataCollectionResponse<{
-      SAP_USER: string; PTW_ROLE: string; ACTIVE: string;
-    }>>(ODATA_ENTITIES.USER_ROLE, {
+    const response = await odataClient.get<ODataCollectionResponse<AuthUserRoleEntry>>(ODATA_ENTITIES.USER_ROLE, {
       params: {
         $filter: `SAP_USER eq '${cleanId.replace(/'/g, "''")}'`,
         ...(client ? { 'sap-client': client } : {}),

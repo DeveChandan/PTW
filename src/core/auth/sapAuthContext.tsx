@@ -1,4 +1,4 @@
-import { activePtwRoles, normalizePtwRoles } from './ptwAccess';
+import { activePtwRoles, extractUserRoleScopes, normalizePtwRoles } from './ptwAccess';
 import { configApi } from '../api/modules/config.api';
 import { checklistApi } from '../api/modules/checklist.api';
 import { clearProtectedStorage } from './clearProtectedStorage';
@@ -14,6 +14,12 @@ export interface SapUserInfoRecord {
   Role: string;
 }
 
+export interface SapUserRoleScope {
+  role: string;
+  plant: string;
+  workCenter: string;
+}
+
 export interface SapUser {
   id: string;
   firstName: string;
@@ -22,6 +28,9 @@ export interface SapUser {
   email: string;
   roles: string[];
   plant: string;
+  workCenter?: string;
+  workCenters?: string[];
+  roleScopes?: SapUserRoleScope[];
   client: string;
   language: string;
   isFlpShell: boolean;
@@ -432,9 +441,16 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (cancelled()) return false;
       const profile = records.find(r => r.UserId?.trim().toUpperCase() === targetId);
       if (!profile) throw new Error('You do not have PTW application access. Contact your administrator.');
-      const roleEntries = await authApi.fetchUserRoles(targetId, client, options?.signal);
+      const roleEntries = await authApi.fetchUserRoles(targetId, client, options?.signal, true);
       if (cancelled()) return false;
       const roles = normalizePtwRoles(activePtwRoles(roleEntries, targetId));
+      const roleScopes: SapUserRoleScope[] = extractUserRoleScopes(roleEntries, targetId);
+      const assignedPlants = Array.from(
+        new Set(roleScopes.map((r) => r.plant).filter(Boolean))
+      );
+      const assignedWorkCenters = Array.from(
+        new Set(roleScopes.map((r) => r.workCenter).filter(Boolean))
+      );
       const unlocked = computeUnlockedModules(roles);
       const loggedInUser: SapUser = {
         id: targetId,
@@ -443,7 +459,10 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
         fullName: [profile.FirstName, profile.LastName].filter(Boolean).join(' ') || profile.UserId,
         email: profile.Email || '',
         roles,
-        plant: '',
+        plant: assignedPlants[0] || '',
+        workCenter: assignedWorkCenters[0] || '',
+        workCenters: assignedWorkCenters,
+        roleScopes,
         client,
         language: lang,
         isFlpShell: Boolean(window.sap?.ushell?.Container),

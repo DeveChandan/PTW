@@ -349,6 +349,8 @@ export interface ApprovalRecord {
   Stage: string; // Key, Stage ("APPR", "01"), MaxLength 10
   SeqNo: string; // Key, Sequence Number ("1", "2"), MaxLength 4
   RoleId: string; // Key, Role ("PTW_APPR1", "PTW_APPR2", "VER", "ISS"), MaxLength 12
+  Plant?: string; // Plant code (e.g. "1002"), MaxLength 4
+  WorkCenter?: string; // Work Center code (e.g. "DMEC-TF3"), MaxLength 8
   Action: string; // Action ("AP" = Approved, "VR" = Verified, "RJ" = Rejected), MaxLength 4
   SignedBy: string; // SAP User Name (e.g. "VERTIF-V"), MaxLength 12
   ActionDate: string | null; // Date (YYYY-MM-DD)

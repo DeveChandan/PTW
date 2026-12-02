@@ -1,15 +1,25 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { SapUser } from '../../core/auth/sapAuthContext';
-import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/types/ptw.types';
+import type { ChkRecord, PermitDeepInsertResponse, PermitInfoRecord, WorkerRecord } from '../../core/types/ptw.types';
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitApproverApi } from '../../core/api/modules/permitApprover.api';
+import { checklistApi, toSapChecklistPermitType } from '../../core/api/modules/checklist.api';
+import type { ChecklistAnswer, ChecklistAnswerType, SapChecklistItem } from '../../core/types/checklist.types';
 import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { PermitChecklistModal } from '../permits/PermitChecklistModal';
+import { PermitTypeIcon } from '../../shared/components/PermitTypeIcon';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk } from '../permits/RiskMatrix5x5Section';
 import { getTimeBand } from '../../core/ptw/approvalMatrix';
 import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
+import {
+  resolveWorkspaceScope,
+  getScopedWorkCentersForPlant,
+  isPermitInUserScope,
+  filterPlantOptionsForScope
+} from '../../core/auth/ptwAccess';
 
 interface PermitAcceptorWorkspaceProps {
   user: SapUser | null;
@@ -126,6 +136,21 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   const [checkPpeVerified, setCheckPpeVerified] = useState<boolean>(true);
   const [checkCrewRoster, setCheckCrewRoster] = useState<boolean>(true);
 
+  // Permit-Type Checklist (_CHK) & Crew Ledger (_Worker) State
+  const [chkQuestions, setChkQuestions] = useState<Array<SapChecklistItem & { _sapType: string }>>([]);
+  const [loadingChkQuestions, setLoadingChkQuestions] = useState<boolean>(false);
+  const [chkDraft, setChkDraft] = useState<Record<string, { answer: string; remarks: string }>>({});
+  const [savingChk, setSavingChk] = useState<boolean>(false);
+  const [activeChecklistSapType, setActiveChecklistSapType] = useState<string>('');
+  const [isChecklistModalOpen, setIsChecklistModalOpen] = useState<boolean>(false);
+
+  const [newWorkerType, setNewWorkerType] = useState<'EMP' | 'CONT'>('EMP');
+  const [newWorkerName, setNewWorkerName] = useState<string>('');
+  const [newWorkerEmpId, setNewWorkerEmpId] = useState<string>('');
+  const [newWorkerContractor, setNewWorkerContractor] = useState<string>('');
+  const [newWorkerPhone, setNewWorkerPhone] = useState<string>('');
+  const [savingWorker, setSavingWorker] = useState<boolean>(false);
+
   // Rejection Modal State
   const [showRejectModal, setShowRejectModal] = useState<boolean>(false);
   const [rejectReason, setRejectReason] = useState<string>('');
@@ -167,8 +192,19 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     forceRefresh = false
   ) => {
     if (!targetPlant?.trim()) return;
+    if (!isUserAdmin && acceptorScope.pairs.length === 0) {
+      setPlantSummary(null);
+      return;
+    }
     try {
-      const summary = await sitePermitApi.getPlantSummary(targetPlant, signal, forceRefresh, fFrom, fTo);
+      const summary = await sitePermitApi.getPlantSummary(
+        targetPlant,
+        signal,
+        forceRefresh,
+        fFrom,
+        fTo,
+        isUserAdmin ? undefined : getScopedWorkCentersForPlant(acceptorScope, targetPlant)
+      );
       if (!signal?.aborted) {
         setPlantSummary(summary);
       }
@@ -227,6 +263,14 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     targetDateTo = dateTo,
     targetPlant = plant
   ) => {
+    if (!isUserAdmin && acceptorScope.pairs.length === 0) {
+      setPermits([]);
+      setTotalCount(0);
+      setSelectedPermitNo('');
+      setSelectedPermit(null);
+      setLoadingList(false);
+      return;
+    }
     setLoadingList(true);
     try {
       if (abortControllerRef.current) {
@@ -244,6 +288,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
       const data = await sitePermitApi.list({
         plant: targetPlant === 'ALL' ? '' : targetPlant,
+        workCenter: isUserAdmin ? undefined : getScopedWorkCentersForPlant(acceptorScope, targetPlant),
         search: targetSearch,
         skip: targetOffset,
         top: targetPageSize,
@@ -259,6 +304,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
           'JobDesc',
           'AreaLoc',
           'Werks',
+          'Arbpl',
           'Erdat',
           'Erzet',
           'ValidFromD',
@@ -271,18 +317,26 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
         ],
         expand: ['_WorkType']
       });
-      setPermits(data);
-      setTotalCount(typeof data.totalCount === 'number' ? data.totalCount : data.length);
+      const scopedData = data.filter((p) => isPermitInUserScope(p, acceptorScope, isUserAdmin));
+      setPermits(scopedData);
+      setTotalCount(
+        acceptorScope.isScoped || (!isUserAdmin && acceptorScope.plants.length > 0)
+          ? scopedData.length
+          : (typeof data.totalCount === 'number' ? data.totalCount : scopedData.length)
+      );
       setOffset(targetOffset);
       setSapConnected(true);
 
-      // Auto-select initial or first permit if none selected
-      if (!selectedPermitNo && data.length > 0) {
-        const preferred = data.find((p) => p.Status === 'APPR') || data[0];
+      // Auto-select initial or first in-scope permit if none selected
+      if (!selectedPermitNo && scopedData.length > 0) {
+        const preferred = scopedData.find((p) => p.Status === 'APPR') || scopedData[0];
         if (preferred) {
           setSelectedPermitNo(preferred.Permit_No);
-          void loadPermitDetail(preferred.Permit_No, data);
+          void loadPermitDetail(preferred.Permit_No, scopedData);
         }
+      } else if (scopedData.length === 0) {
+        setSelectedPermitNo('');
+        setSelectedPermit(null);
       }
     } catch (err: unknown) {
       const isCanceled = err instanceof Error && (err.name === 'AbortError' || err.name === 'CanceledError' || (err as any).code === 'ERR_CANCELED');
@@ -319,6 +373,15 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
     try {
       const detail = await sitePermitApi.read(permitNo, undefined, forceRefresh);
+      if (!isPermitInUserScope(detail, acceptorScope, isUserAdmin)) {
+        setSelectedPermit(null);
+        setSelectedPermitNo('');
+        toast.warning(
+          `Permit ${detail.Permit_No} (${detail.Werks || '—'} / ${detail.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+          { title: 'Scope Restricted' }
+        );
+        return;
+      }
       setSelectedPermit(detail);
       setSapConnected(true);
     } catch (err: unknown) {
@@ -333,22 +396,71 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     }
   };
 
-  useEffect(() => {
-    setOffset(0);
-    void loadPermits(0, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
-    void loadPlantSummary(plant, undefined, dateFrom, dateTo);
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, [plant]);
 
   useEffect(() => {
     if (selectedPermitNo) {
       void loadPermitDetail(selectedPermitNo);
     }
   }, [selectedPermitNo]);
+
+  // Sync _CHK questions & draft answers whenever selectedPermit changes
+  useEffect(() => {
+    if (!selectedPermit) {
+      setChkQuestions([]);
+      setChkDraft({});
+      return;
+    }
+
+    const rawTypes = [
+      selectedPermit.PermitType,
+      ...((selectedPermit._WorkType || []).map((w) => w.WorkType))
+    ].filter(Boolean);
+    const sapTypes = Array.from(new Set(rawTypes.map((t) => toSapChecklistPermitType(t))));
+
+    const existingMap: Record<string, { answer: string; remarks: string }> = {};
+    (selectedPermit._CHK || []).forEach((row) => {
+      const sapT = toSapChecklistPermitType(row.PermitType || selectedPermit.PermitType || '');
+      const key = `${sapT}::${String(row.QuestionnaireId || '').trim()}`;
+      existingMap[key] = {
+        answer: (row.Answer || '').trim().toUpperCase(),
+        remarks: row.Remarks || ''
+      };
+    });
+    setChkDraft(existingMap);
+
+    let cancelled = false;
+    setLoadingChkQuestions(true);
+    Promise.all(
+      sapTypes.map(async (sapType) => {
+        try {
+          const items = await checklistApi.fetchChecklist(sapType);
+          return items.map((item) => ({ ...item, _sapType: sapType }));
+        } catch {
+          return [];
+        }
+      })
+    )
+      .then((groups) => {
+        if (cancelled) return;
+        const merged: Array<SapChecklistItem & { _sapType: string }> = [];
+        const seen = new Set<string>();
+        groups.flat().forEach((q) => {
+          const k = `${q._sapType}::${q.QuestionaireId}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(q);
+          }
+        });
+        setChkQuestions(merged);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChkQuestions(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPermit?.Permit_No, selectedPermit?.PermitType, selectedPermit?._WorkType?.length, selectedPermit?._CHK?.length]);
 
   // Copy permit helper
   const handleCopy = (text: string) => {
@@ -358,13 +470,210 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     toast.info(`Permit ${text} copied to clipboard`, { title: 'Copied' });
   };
 
+  const buildChecklistPayload = (): ChkRecord[] => {
+    if (!selectedPermit) return [];
+    const items: ChkRecord[] = [];
+    chkQuestions.forEach((q) => {
+      const key = `${q._sapType}::${q.QuestionaireId}`;
+      const entry = chkDraft[key];
+      if (entry?.answer) {
+        items.push({
+          PermitNo: selectedPermit.Permit_No,
+          QuestionnaireId: String(q.QuestionaireId).trim().slice(0, 6),
+          PermitType: q._sapType.slice(0, 10),
+          Answer: entry.answer.trim().slice(0, 3).toUpperCase(),
+          Remarks: (entry.remarks || '').trim().slice(0, 255)
+        });
+      }
+    });
+    return items;
+  };
+
+  const handleSaveChecklistModal = async (answers: ChecklistAnswer[]) => {
+    if (!selectedPermit || !activeChecklistSapType) return;
+    const nextDraft = { ...chkDraft };
+    answers.forEach((ans) => {
+      const key = `${activeChecklistSapType}::${ans.questionaireId}`;
+      nextDraft[key] = {
+        answer: ans.response || '',
+        remarks: ans.remarks || ''
+      };
+    });
+    setChkDraft(nextDraft);
+    setIsChecklistModalOpen(false);
+
+    if (!isReadyForAcceptance || !hasAcceptorAuthorization) return;
+
+    const toSave: ChkRecord[] = [];
+    answers.forEach((ans) => {
+      if (ans.response) {
+        toSave.push({
+          PermitNo: selectedPermit.Permit_No,
+          QuestionnaireId: String(ans.questionaireId).trim().slice(0, 6),
+          PermitType: activeChecklistSapType.slice(0, 10),
+          Answer: ans.response.trim().slice(0, 3).toUpperCase(),
+          Remarks: (ans.remarks || '').trim().slice(0, 255)
+        });
+      }
+    });
+
+    if (toSave.length === 0) return;
+
+    setSavingChk(true);
+    try {
+      const saved = await permitApproverApi.savePermitChecklist(
+        selectedPermit.Permit_No,
+        toSave
+      );
+      setSelectedPermit((prev) => {
+        if (!prev) return prev;
+        const savedKeys = new Set(saved.map((s) => `${s.PermitType}::${s.QuestionnaireId}`));
+        const kept = (prev._CHK || []).filter(
+          (existing) => !savedKeys.has(`${existing.PermitType}::${existing.QuestionnaireId}`)
+        );
+        return { ...prev, _CHK: [...kept, ...saved] };
+      });
+      const catLabel =
+        PERMIT_CATEGORIES.find(
+          (c) => c.sapCode === activeChecklistSapType || c.code === activeChecklistSapType
+        )?.label || activeChecklistSapType;
+      const answeredCount = answers.filter((a) => a.response).length;
+      toast.success(
+        `${catLabel} checklist (_CHK) saved to SAP: ${answeredCount} of ${answers.length} answered.`,
+        { title: 'Checklist Saved' }
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save checklist to SAP', {
+        title: 'Checklist Save Failed'
+      });
+    } finally {
+      setSavingChk(false);
+    }
+  };
+
+  const handleAddWorker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPermit) return;
+    const cleanName = newWorkerName.trim();
+    if (!cleanName) {
+      toast.warning('Worker name is required.', { title: 'Missing Name' });
+      return;
+    }
+    if (newWorkerType === 'CONT' && !newWorkerContractor.trim()) {
+      toast.warning('Contractor name is required for contractor workers.', {
+        title: 'Missing Contractor'
+      });
+      return;
+    }
+
+    const existingWorkers = selectedPermit._Worker || [];
+    const maxItemNo = existingWorkers.reduce((max, w) => {
+      const n = Number.parseInt(String(w.ItemNo || '0'), 10);
+      return Number.isFinite(n) && n > max ? n : max;
+    }, 0);
+    const nextItemNo = String(maxItemNo + 1);
+
+    setSavingWorker(true);
+    try {
+      const created = await permitApproverApi.addPermitWorker(selectedPermit.Permit_No, {
+        ItemNo: nextItemNo,
+        WorkerTypeCode: newWorkerType,
+        WorkerName: cleanName,
+        PhoneNo: newWorkerPhone.trim(),
+        ContractorId: '',
+        ContractorName: newWorkerType === 'CONT' ? newWorkerContractor.trim() : '',
+        EmpId: newWorkerType === 'EMP' ? newWorkerEmpId.trim() : '',
+        Shift: selectedPermit.Shift || ''
+      });
+      const updatedWorkers = [...existingWorkers, created];
+      setSelectedPermit((prev) =>
+        prev
+          ? {
+              ...prev,
+              _Worker: updatedWorkers,
+              PersonsQty: updatedWorkers.length
+            }
+          : prev
+      );
+      setNewWorkerName('');
+      setNewWorkerEmpId('');
+      setNewWorkerContractor('');
+      setNewWorkerPhone('');
+      toast.success(`Added ${cleanName} to Crew Ledger (_Worker).`, {
+        title: 'Worker Added'
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to add worker in SAP', {
+        title: 'Add Worker Failed'
+      });
+    } finally {
+      setSavingWorker(false);
+    }
+  };
+
+  const handleDeleteWorker = async (worker: WorkerRecord) => {
+    if (!selectedPermit) return;
+    setSavingWorker(true);
+    try {
+      await permitApproverApi.deletePermitWorker(selectedPermit.Permit_No, worker.ItemNo);
+      const updatedWorkers = (selectedPermit._Worker || []).filter(
+        (w) => w.ItemNo !== worker.ItemNo
+      );
+      setSelectedPermit((prev) =>
+        prev
+          ? {
+              ...prev,
+              _Worker: updatedWorkers,
+              PersonsQty: updatedWorkers.length
+            }
+          : prev
+      );
+      toast.info(`Removed ${worker.WorkerName} from Crew Ledger.`, { title: 'Worker Removed' });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to remove worker in SAP', {
+        title: 'Remove Worker Failed'
+      });
+    } finally {
+      setSavingWorker(false);
+    }
+  };
+
   // Handle Accept Permit Submission via SAP RAP Bound Action: acceptPermit
   const handleAcceptPermit = async () => {
     if (!selectedPermit || loadingDetail || detailSyncWarning) return;
 
+    if (!isPermitInUserScope(selectedPermit, acceptorScope, isUserAdmin)) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} (${selectedPermit.Werks || '—'} / ${selectedPermit.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+        { title: 'Scope Restricted' }
+      );
+      return;
+    }
+
     if (!checkSafetyControls || !checkTbtCompleted || !checkPpeVerified) {
       toast.warning('Please confirm all Section K safety verification checkboxes before accepting.', {
         title: 'Safeguard Checklist Required'
+      });
+      return;
+    }
+
+    if (chkQuestions.length > 0) {
+      const unanswered = chkQuestions.filter((q) => {
+        const key = `${q._sapType}::${q.QuestionaireId}`;
+        return !chkDraft[key]?.answer;
+      });
+      if (unanswered.length > 0) {
+        toast.warning(
+          `Please complete all ${chkQuestions.length} permit-type checklist question(s) (${unanswered.length} remaining) before accepting.`,
+          { title: 'Permit-Type Checklist Incomplete' }
+        );
+        return;
+      }
+    }
+
+    if ((selectedPermit._Worker || []).length === 0) {
+      toast.warning('Please add at least one worker to the Crew Ledger (_Worker) before accepting.', {
+        title: 'Crew Ledger Empty'
       });
       return;
     }
@@ -379,12 +688,33 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
     setSubmitting(true);
     try {
+      // Save any unsaved _CHK responses via POST /PermitInfo(Permit_No='...')/_CHK before .acceptPermit
+      if (chkQuestions.length > 0) {
+        const existingChkSet = new Set(
+          (selectedPermit._CHK || []).map((r) => `${r.PermitType}::${String(r.QuestionnaireId).trim()}`)
+        );
+        const unsavedChk = buildChecklistPayload().filter(
+          (item) => !existingChkSet.has(`${item.PermitType}::${item.QuestionnaireId}`)
+        );
+        if (unsavedChk.length > 0) {
+          const saved = await permitApproverApi.savePermitChecklist(
+            selectedPermit.Permit_No,
+            unsavedChk
+          );
+          setSelectedPermit((prev) =>
+            prev ? { ...prev, _CHK: [...(prev._CHK || []), ...saved] } : prev
+          );
+        }
+      }
+
       // Dedicated SAP RAP Bound Action:
       // POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.acceptPermit
       // Payload: { PermitNo: string, Comments: string }
       await permitApproverApi.executeAcceptPermitAction({
         permitNo: selectedPermit.Permit_No,
-        comments: finalComments
+        comments: finalComments,
+        plant: selectedPermit.Werks || acceptorScope.plant || plant,
+        workCenter: selectedPermit.Arbpl || acceptorScope.workCenter
       });
 
       toast.success(
@@ -415,6 +745,14 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   const handleRejectAcceptor = async () => {
     if (!selectedPermit || loadingDetail || detailSyncWarning) return;
 
+    if (!isPermitInUserScope(selectedPermit, acceptorScope, isUserAdmin)) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} (${selectedPermit.Werks || '—'} / ${selectedPermit.Arbpl || '—'}) is outside your assigned Plant & Work Center scope.`,
+        { title: 'Scope Restricted' }
+      );
+      return;
+    }
+
     const finalReason = (rejectCustomComments || rejectReason).trim();
     if (!finalReason) {
       toast.warning('Please provide safety reason / justification for rejecting acceptance.', {
@@ -430,7 +768,9 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
       // Payload: { PermitNo: string, Reason: string }
       await permitApproverApi.executeRejectAcceptorAction({
         permitNo: selectedPermit.Permit_No,
-        reason: finalReason
+        reason: finalReason,
+        plant: selectedPermit.Werks || acceptorScope.plant || plant,
+        workCenter: selectedPermit.Arbpl || acceptorScope.workCenter
       });
 
       toast.success(
@@ -466,9 +806,6 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     setOffset(0);
     void loadPermits(0, newStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
   };
-
-  // Current page permits (already filtered and paginated server-side by SAP OData)
-  const filteredPermits = permits;
 
   // Counts for KPI Strip (Plant-wide summary from SAP with fallback)
   const pendingCount = useMemo(() => {
@@ -543,15 +880,81 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   const {
     roles: userRoles,
     displayRoles: userDisplayRoles,
+    roleScopes: liveRoleScopes,
     isLoadingRoles,
     isUserAdmin,
     hasAcceptorRole: hasAcceptorAuthorization,
     refreshRoles
   } = useUserPtwRoles(user);
 
+  // User Work Center scope from SAP /UserRole (Admins or blank WORKCENTER see all)
+  const acceptorScope = useMemo(() => {
+    const hasExplicitAcceptorScope = liveRoleScopes.some((s) => {
+      const r = s.role.trim().toUpperCase();
+      return r === 'PTW_ACCP' || r === 'ZPTW_ACCP' || r === 'PTW_ACCEPTOR' || r === 'ZPTW_ACCEPTOR';
+    });
+    const targetRoles = hasExplicitAcceptorScope
+      ? ['PTW_ACCP', 'PTW_ACCEPTOR']
+      : ['PTW_ACCP', 'PTW_ACCEPTOR', 'PTW_ISSUER', 'PTW_ISSU', 'PTW_HOLDER', 'PTW_HOLD', 'PTW_SAFE', 'PTW_SAFETY_OFFICER'];
+    return resolveWorkspaceScope(user ? { ...user, roleScopes: liveRoleScopes } : null, targetRoles, isUserAdmin);
+  }, [user, liveRoleScopes, isUserAdmin]);
+
+  useEffect(() => {
+    if (!isUserAdmin && acceptorScope.plants.length > 0 && !acceptorScope.plants.includes(plant)) {
+      setPlant(acceptorScope.plant);
+    }
+  }, [isUserAdmin, acceptorScope.plant, acceptorScope.plants, plant]);
+
+  const isSelectedInScope = useMemo(
+    () => isPermitInUserScope(selectedPermit, acceptorScope, isUserAdmin),
+    [selectedPermit, acceptorScope, isUserAdmin]
+  );
+
+  useEffect(() => {
+    if (!isLoadingRoles && selectedPermit && !isSelectedInScope) {
+      setSelectedPermit(null);
+      setSelectedPermitNo('');
+    }
+  }, [isLoadingRoles, selectedPermit, isSelectedInScope]);
+
+  useEffect(() => {
+    if (isLoadingRoles && (!user?.roleScopes || user.roleScopes.length === 0)) {
+      return;
+    }
+    if (!isUserAdmin && acceptorScope.plants.length > 0 && !acceptorScope.plants.includes(plant)) {
+      return;
+    }
+    setOffset(0);
+    void loadPermits(0, filterStatus, pageSize, searchQuery, dateFrom, dateTo, plant);
+    void loadPlantSummary(plant, undefined, dateFrom, dateTo);
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [plant, acceptorScope.scopeKey, isUserAdmin, isLoadingRoles]);
+
+  // Strictly filter permits by Acceptor's assigned Plant + Work Center
+  const filteredPermits = useMemo(() => {
+    return permits.filter((p) => isPermitInUserScope(p, acceptorScope, isUserAdmin));
+  }, [permits, acceptorScope, isUserAdmin]);
+
   // Checklist counts
   const checkedCount = [checkSafetyControls, checkTbtCompleted, checkPpeVerified, checkCrewRoster].filter(Boolean).length;
   const isChecklistComplete = checkedCount === 4;
+
+  const chkAnsweredCount = useMemo(() => {
+    return chkQuestions.filter((q) => Boolean(chkDraft[`${q._sapType}::${q.QuestionaireId}`]?.answer)).length;
+  }, [chkQuestions, chkDraft]);
+
+  const isPermitTypeChecklistComplete = useMemo(() => {
+    if (loadingChkQuestions) return false;
+    return chkQuestions.length === 0 || chkAnsweredCount === chkQuestions.length;
+  }, [loadingChkQuestions, chkQuestions.length, chkAnsweredCount]);
+
+  const hasCrewWorkers = useMemo(() => {
+    return (selectedPermit?._Worker || []).length > 0;
+  }, [selectedPermit?._Worker]);
 
   // Dynamic Readiness Evaluation
   const acceptorReadiness = useMemo(() => {
@@ -588,7 +991,15 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
       hasGas,
       isGasSafe,
       isChecklistComplete,
-      canAccept: isReadyForAcceptance && isChecklistComplete && hasAcceptorAuthorization && isGasSafe,
+      isPermitTypeChecklistComplete,
+      hasCrewWorkers,
+      canAccept:
+        isReadyForAcceptance &&
+        isChecklistComplete &&
+        isPermitTypeChecklistComplete &&
+        hasCrewWorkers &&
+        hasAcceptorAuthorization &&
+        isGasSafe,
       items: [
         {
           id: 'approvals',
@@ -599,6 +1010,32 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
             : isApprComplete
             ? 'Permit is fully approved (Status: APPR). Authorized for field acceptance.'
             : 'Managerial approvals are incomplete (Status: CRTD). Approvers must sign off first.'
+        },
+        {
+          id: 'permit-type-checklist',
+          label: 'Permit-Type Checklist (_CHK)',
+          status: loadingChkQuestions
+            ? 'PENDING'
+            : chkQuestions.length === 0
+            ? 'NOT_APPLICABLE'
+            : isPermitTypeChecklistComplete
+            ? 'READY'
+            : 'PENDING',
+          message: loadingChkQuestions
+            ? 'Loading permit-type checklist questions...'
+            : chkQuestions.length === 0
+            ? 'No separate permit-type checklist required.'
+            : isPermitTypeChecklistComplete
+            ? `All ${chkQuestions.length} permit-type checklist questions answered.`
+            : `${chkAnsweredCount}/${chkQuestions.length} permit-type checklist questions answered. Complete all before accepting.`
+        },
+        {
+          id: 'crew-ledger',
+          label: 'Crew Ledger (_Worker)',
+          status: hasCrewWorkers ? 'READY' : 'PENDING',
+          message: hasCrewWorkers
+            ? `${(selectedPermit._Worker || []).length} worker(s) registered in Crew Ledger.`
+            : 'Add at least 1 worker to Crew Ledger (_Worker) before accepting.'
         },
         {
           id: 'checklist',
@@ -691,15 +1128,29 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
               <span className="font-bold text-slate-700">Plant:</span>
               <select
                 value={plant}
+                disabled={!isUserAdmin && acceptorScope.plants.length <= 1}
                 onChange={(e) => setPlant(e.target.value)}
-                className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer"
+                className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer disabled:cursor-not-allowed"
               >
-                {buildPlantOptions({ includeAll: true, currentWerks: plant }).map((opt) => (
+                {filterPlantOptionsForScope(
+                  buildPlantOptions({ includeAll: true, currentWerks: plant }),
+                  acceptorScope,
+                  isUserAdmin
+                ).map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
                 ))}
               </select>
+              {acceptorScope.workCenters.length > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-sky-100 text-[#006398] font-mono text-[10px] font-bold">
+                  WC: {acceptorScope.workCenters.join(', ')}
+                </span>
+              ) : !isUserAdmin && !isLoadingRoles ? (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[10px] font-bold">
+                  WC: Unassigned
+                </span>
+              ) : null}
             </div>
 
             <button
@@ -1405,6 +1856,279 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                       </div>
                     </div>
 
+                    {/* Permit-Type Compliance Checklist (_CHK) */}
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[18px] text-[#006398]">checklist</span>
+                            <span>Active Work Categories & Compliance Checklists (_CHK)</span>
+                            {selectedPermit.Arbpl && (
+                              <span className="px-2 py-0.5 rounded-md font-mono text-[10px] bg-slate-100 text-slate-700 border border-slate-200">
+                                WC: {selectedPermit.Arbpl}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Open each work category checklist below to review and submit responses before accepting the permit.
+                          </p>
+                        </div>
+                        {savingChk && (
+                          <span className="text-[11px] font-mono text-[#006398] font-bold">
+                            Saving to SAP...
+                          </span>
+                        )}
+                      </div>
+
+                      {loadingChkQuestions ? (
+                        <div className="py-4 text-center text-xs text-slate-400 font-mono">
+                          Loading permit-type checklist questions...
+                        </div>
+                      ) : chkQuestions.length === 0 ? (
+                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                          No separate permit-type checklist questions configured for this category.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {Array.from(new Set(chkQuestions.map((q) => q._sapType))).map((sapType) => {
+                            const itemsForType = chkQuestions.filter((q) => q._sapType === sapType);
+                            const cat = PERMIT_CATEGORIES.find(
+                              (c) =>
+                                c.sapCode.toUpperCase() === sapType.toUpperCase() ||
+                                c.code.toUpperCase() === sapType.toUpperCase()
+                            );
+                            const primarySap = toSapChecklistPermitType(selectedPermit.PermitType || '');
+                            const isCatPrimary = sapType.toUpperCase() === primarySap.toUpperCase();
+                            const total = itemsForType.length;
+                            const answered = itemsForType.filter((q) => {
+                              const key = `${sapType}::${q.QuestionaireId}`;
+                              return Boolean(chkDraft[key]?.answer);
+                            }).length;
+                            const percent = total > 0 ? Math.round((answered / total) * 100) : 0;
+                            const isComplete = total > 0 && answered === total;
+
+                            return (
+                              <div
+                                key={sapType}
+                                className={`p-3.5 rounded-xl border flex flex-col justify-between transition-all shadow-xs ${
+                                  isComplete
+                                    ? 'bg-emerald-50/70 border-emerald-300'
+                                    : answered > 0
+                                    ? 'bg-sky-50/60 border-sky-300'
+                                    : 'bg-amber-50/60 border-amber-300'
+                                }`}
+                              >
+                                <div>
+                                  <div className="flex items-start justify-between gap-2 mb-2">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div
+                                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                          isComplete
+                                            ? 'bg-emerald-600 text-white'
+                                            : 'bg-[#006398] text-white'
+                                        }`}
+                                      >
+                                        <PermitTypeIcon icon={cat?.icon} type={cat?.code || sapType} size={18} />
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="font-bold text-xs text-slate-900 truncate">
+                                            {cat?.label || sapType}
+                                          </span>
+                                          <span
+                                            className={`px-1.5 py-0.2 rounded font-mono text-[9px] font-bold ${
+                                              isCatPrimary
+                                                ? 'bg-blue-100 text-[#006398]'
+                                                : 'bg-slate-200 text-slate-700'
+                                            }`}
+                                          >
+                                            {isCatPrimary ? 'PRIMARY' : 'ADDITIONAL'}
+                                          </span>
+                                        </div>
+                                        <span className="font-mono text-[10px] text-slate-500 block truncate">
+                                          SAP: {sapType}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {isComplete && (
+                                      <span className="material-symbols-outlined text-[18px] text-emerald-600 shrink-0">
+                                        check_circle
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="space-y-1 my-2">
+                                    <div className="flex items-center justify-between text-[11px] font-mono">
+                                      <span className="text-slate-600 font-medium">
+                                        {`${answered}/${total} questions`}
+                                      </span>
+                                      <span
+                                        className={`font-bold ${
+                                          isComplete ? 'text-emerald-700' : 'text-slate-700'
+                                        }`}
+                                      >
+                                        {percent}%
+                                      </span>
+                                    </div>
+                                    <div className="w-full bg-slate-200/80 rounded-full h-1.5 overflow-hidden">
+                                      <div
+                                        className={`h-1.5 rounded-full transition-all duration-300 ${
+                                          isComplete ? 'bg-emerald-500' : 'bg-[#006398]'
+                                        }`}
+                                        style={{ width: `${percent}%` }}
+                                      ></div>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveChecklistSapType(sapType);
+                                    setIsChecklistModalOpen(true);
+                                  }}
+                                  className={`mt-2 w-full py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                                    isComplete
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                                      : 'bg-[#006398] hover:bg-[#004f7a] text-white shadow-2xs'
+                                  }`}
+                                >
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    {isComplete ? 'fact_check' : 'assignment_turned_in'}
+                                  </span>
+                                  <span>
+                                    {isReadyForAcceptance && hasAcceptorAuthorization
+                                      ? isComplete
+                                        ? 'Review Checklist'
+                                        : 'Open Checklist'
+                                      : 'View Checklist'}
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Crew Ledger (_Worker) */}
+                    <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[18px] text-teal-700">groups</span>
+                            <span>Crew Ledger (_Worker)</span>
+                            <span className="px-2 py-0.5 rounded-full font-mono text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                              {(selectedPermit._Worker || []).length} Worker(s)
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Workers added here update SAP <code>_Worker</code> and automatically sync <code>PersonsQty</code>.
+                          </p>
+                        </div>
+                      </div>
+
+                      {(selectedPermit._Worker || []).length > 0 ? (
+                        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead className="bg-slate-50 text-[10px] font-mono text-slate-600 uppercase border-b border-slate-200">
+                              <tr>
+                                <th className="py-2 px-3">#</th>
+                                <th className="py-2 px-3">Name</th>
+                                <th className="py-2 px-3">Type</th>
+                                <th className="py-2 px-3">Emp / Contractor</th>
+                                <th className="py-2 px-3">Phone</th>
+                                {isReadyForAcceptance && hasAcceptorAuthorization && (
+                                  <th className="py-2 px-3 text-right">Action</th>
+                                )}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {(selectedPermit._Worker || []).map((w) => (
+                                <tr key={`${w.ItemNo}-${w.WorkerName}`}>
+                                  <td className="py-2 px-3 font-mono text-slate-500">{w.ItemNo}</td>
+                                  <td className="py-2 px-3 font-semibold text-slate-800">{w.WorkerName}</td>
+                                  <td className="py-2 px-3 font-mono text-[11px]">{w.WorkerTypeCode}</td>
+                                  <td className="py-2 px-3 text-slate-600">
+                                    {w.WorkerTypeCode === 'CONT' ? w.ContractorName || '—' : w.EmpId || '—'}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-slate-600">{w.PhoneNo || '—'}</td>
+                                  {isReadyForAcceptance && hasAcceptorAuthorization && (
+                                    <td className="py-2 px-3 text-right">
+                                      <button
+                                        type="button"
+                                        disabled={savingWorker}
+                                        onClick={() => void handleDeleteWorker(w)}
+                                        className="text-rose-600 hover:text-rose-800 text-[11px] font-mono font-bold cursor-pointer disabled:opacity-50"
+                                      >
+                                        Remove
+                                      </button>
+                                    </td>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900">
+                          No workers added yet. Add at least one worker below before accepting this permit.
+                        </div>
+                      )}
+
+                      {isReadyForAcceptance && hasAcceptorAuthorization && (
+                        <form onSubmit={handleAddWorker} className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-1">
+                          <select
+                            value={newWorkerType}
+                            onChange={(e) => setNewWorkerType(e.target.value as 'EMP' | 'CONT')}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-800"
+                          >
+                            <option value="EMP">EMP (Company)</option>
+                            <option value="CONT">CONT (Contractor)</option>
+                          </select>
+                          <input
+                            type="text"
+                            placeholder="Worker full name *"
+                            value={newWorkerName}
+                            onChange={(e) => setNewWorkerName(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                          />
+                          {newWorkerType === 'CONT' ? (
+                            <input
+                              type="text"
+                              placeholder="Contractor company *"
+                              value={newWorkerContractor}
+                              onChange={(e) => setNewWorkerContractor(e.target.value)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              placeholder="Employee ID"
+                              value={newWorkerEmpId}
+                              onChange={(e) => setNewWorkerEmpId(e.target.value)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                            />
+                          )}
+                          <input
+                            type="tel"
+                            placeholder="Mobile phone"
+                            value={newWorkerPhone}
+                            onChange={(e) => setNewWorkerPhone(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingWorker}
+                            className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-mono font-bold transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingWorker ? 'Adding...' : '+ Add Worker'}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+
                     {/* Safety & Prerequisite Readiness Panel */}
                     {acceptorReadiness && (
                       <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
@@ -1581,12 +2305,17 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                           className="w-full p-3 rounded-xl border border-slate-200 focus:border-teal-600 focus:outline-none text-xs font-medium bg-white"
                         />
 
-                        {/* Checklist Incomplete Helper Notice */}
-                        {!isChecklistComplete && (
+                        {/* Checklist / Crew Incomplete Helper Notice */}
+                        {(!isChecklistComplete || !isPermitTypeChecklistComplete || !hasCrewWorkers) && (
                           <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
                             <span className="material-symbols-outlined text-amber-600 text-[18px]">rule</span>
                             <span>
-                              <strong>Action Required:</strong> Check all 4 mandatory site verification items above to enable acceptance ({checkedCount}/4 verified).
+                              <strong>Action Required:</strong>{' '}
+                              {!isPermitTypeChecklistComplete
+                                ? `Complete all permit-type checklist questions (${chkAnsweredCount}/${chkQuestions.length} answered).`
+                                : !hasCrewWorkers
+                                ? 'Add at least 1 worker in the Crew Ledger (_Worker) above.'
+                                : `Check all 4 mandatory site verification items above to enable acceptance (${checkedCount}/4 verified).`}
                             </span>
                           </div>
                         )}
@@ -1599,7 +2328,10 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                               submitting ||
                               !isReadyForAcceptance ||
                               !isChecklistComplete ||
+                              !isPermitTypeChecklistComplete ||
+                              !hasCrewWorkers ||
                               !hasAcceptorAuthorization ||
+                              !isSelectedInScope ||
                               Boolean(acceptorReadiness && !acceptorReadiness.isGasSafe)
                             }
                             onClick={handleAcceptPermit}
@@ -1609,6 +2341,10 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                                 ? `Permit is in status ${selectedPermit.Status}. Approvals must be complete (APPR) before acceptance.`
                                 : !hasAcceptorAuthorization
                                 ? `Permit Acceptor role required. Current roles: ${userRoles.join(', ') || 'None'}`
+                                : !isPermitTypeChecklistComplete
+                                ? `Complete all permit-type checklist questions (${chkAnsweredCount}/${chkQuestions.length})`
+                                : !hasCrewWorkers
+                                ? 'Add at least 1 worker in Crew Ledger (_Worker) before accepting'
                                 : !isChecklistComplete
                                 ? `All 4 site verification checkboxes must be checked (${checkedCount}/4 confirmed)`
                                 : 'Accept Permit (.acceptPermit)'
@@ -1629,6 +2365,16 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                                 <span className="material-symbols-outlined text-[18px]">lock</span>
                                 <span>Acceptor Role Required</span>
                               </>
+                            ) : !isPermitTypeChecklistComplete ? (
+                              <>
+                                <span className="material-symbols-outlined text-[18px]">checklist</span>
+                                <span>Complete Checklist ({chkAnsweredCount}/{chkQuestions.length})</span>
+                              </>
+                            ) : !hasCrewWorkers ? (
+                              <>
+                                <span className="material-symbols-outlined text-[18px]">groups</span>
+                                <span>Add Crew Workers (0)</span>
+                              </>
                             ) : !isChecklistComplete ? (
                               <>
                                 <span className="material-symbols-outlined text-[18px]">rule</span>
@@ -1644,7 +2390,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
                           <button
                             type="button"
-                            disabled={submitting || !hasAcceptorAuthorization}
+                            disabled={submitting || !hasAcceptorAuthorization || !isSelectedInScope}
                             onClick={() => setShowRejectModal(true)}
                             className="py-3 px-4 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                             title={
@@ -1954,6 +2700,37 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
         </div>,
         document.body
       )}
+
+      {/* Permit-Type Compliance Checklist Modal */}
+      <PermitChecklistModal
+        isOpen={isChecklistModalOpen && Boolean(activeChecklistSapType)}
+        permitType={activeChecklistSapType}
+        permitTypeName={
+          PERMIT_CATEGORIES.find(
+            (c) =>
+              c.sapCode.toUpperCase() === activeChecklistSapType.toUpperCase() ||
+              c.code.toUpperCase() === activeChecklistSapType.toUpperCase()
+          )?.label || activeChecklistSapType
+        }
+        items={chkQuestions.filter((q) => q._sapType === activeChecklistSapType)}
+        initialAnswers={(() => {
+          const map: Record<string, { response: ChecklistAnswerType; remarks: string }> = {};
+          chkQuestions
+            .filter((q) => q._sapType === activeChecklistSapType)
+            .forEach((q) => {
+              const entry = chkDraft[`${activeChecklistSapType}::${q.QuestionaireId}`];
+              if (entry) {
+                map[q.QuestionaireId] = {
+                  response: (entry.answer as ChecklistAnswerType) || '',
+                  remarks: entry.remarks || ''
+                };
+              }
+            });
+          return map;
+        })()}
+        onSave={handleSaveChecklistModal}
+        onClose={() => setIsChecklistModalOpen(false)}
+      />
     </div>
   );
 };

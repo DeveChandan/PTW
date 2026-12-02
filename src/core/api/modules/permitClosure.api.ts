@@ -18,6 +18,8 @@ export interface ClosureActionParams {
   permitNo: string;
   comments?: string;
   etag?: string;
+  plant?: string;
+  workCenter?: string;
 }
 
 export interface ClosureActionResult {
@@ -52,11 +54,6 @@ export const CLOSURE_ROLES = {
     'PTW_ISSUER',
     'ZPTW_ISSU',
     'PTW_ISSU',
-    'ZPTW_APPROVER',
-    'PTW_APPROVER',
-    'PTW_APPR1',
-    'PTW_APPR2',
-    'PTW_APPR3',
     'ZPTW_ADMIN',
     'PTW_ADMIN'
   ]
@@ -178,7 +175,9 @@ export const permitClosureApi = {
     const cleanNo = params.permitNo.trim().replace(/^'|'$/g, '');
     const payload = {
       PermitNo: cleanNo,
-      Comments: params.comments?.trim() || 'Acceptor handover and closure confirmed.'
+      Comments: params.comments?.trim() || 'Acceptor handover and closure confirmed.',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
 
     const headers = {
@@ -220,7 +219,9 @@ export const permitClosureApi = {
     const cleanNo = params.permitNo.trim().replace(/^'|'$/g, '');
     const payload = {
       PermitNo: cleanNo,
-      Comments: params.comments?.trim() || 'Area checked and restored. Area Operator closure confirmed.'
+      Comments: params.comments?.trim() || 'Area checked and restored. Area Operator closure confirmed.',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
 
     const headers = {

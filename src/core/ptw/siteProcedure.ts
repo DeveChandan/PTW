@@ -167,7 +167,7 @@ export const PLAN_FIELDS = [
   { code: 'FWCT', label: 'Fire watch contact phone (FireWatchContact)', applies: ['HOT'], phone: true },
   { code: 'SBNM', label: 'Standby person name (StandByName)', applies: ['CONF', 'CSE'], required: true },
   { code: 'SBCT', label: 'Standby person contact phone (StandByContact)', applies: ['CONF', 'CSE'], phone: true },
-  { code: 'RESC', label: 'Rescue plan / arrangements reference (RiggingPlanRescuePlan)', applies: ['CONF', 'CSE'], reference: true, required: true },
+  { code: 'RESC', label: 'Rescue plan / arrangements reference (RiggingPlanRescuePlan)', applies: ['CONF', 'CSE'], required: true },
   { code: 'DRAW', label: 'Isolation drawing reference', applies: ['CONF', 'CSE', 'LINE', 'LBRK'], reference: true },
   { code: 'RIGP', label: 'Rigging plan and approval reference (RiggingPlanRescuePlan)', applies: ['RIGG', 'RIG'], reference: true, required: true },
   { code: 'LOAD', label: 'Lifting load in metric tonnes', applies: ['RIGG', 'RIG'] },

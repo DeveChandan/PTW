@@ -30,6 +30,8 @@ export const ODATA_ENTITIES = {
   PFCG_USERS: 'PFCGUsers',
   CONFIG: 'Config',
   CHECKLIST: 'Checklist',
+  CHK: 'CHK',
+  WORK_CENTER: 'WorkCenter',
 
   // Backward compatibility aliases
   HAZARDS: 'HazardControl',

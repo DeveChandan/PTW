@@ -215,18 +215,12 @@ export const FALLBACK_CONFIG_DATA: Record<ConfigType, SapConfigRecord[]> = {
   PTW_GASTESTER_ROLE: [
     { Config_Type: 'PTW_GASTESTER_ROLE', Config_Code: 'PTW_GAS', Config_Desc: 'PERMIT GAS TESTER', Parent_Code: '', Active: 'X' }
   ],
-  PTW_HOLDER_ROLE: [
-    { Config_Type: 'PTW_HOLDER_ROLE', Config_Code: 'PTW_HOLD', Config_Desc: 'PERMIT HOLDER', Parent_Code: '', Active: 'X' }
-  ],
-  PTW_ISOLATION_ROLE: [
-    { Config_Type: 'PTW_ISOLATION_ROLE', Config_Code: 'PTW_ISO_REQ', Config_Desc: 'ISOLATION REQUESTOR', Parent_Code: '', Active: 'X' }
-  ],
+  PTW_HOLDER_ROLE: [],
+  PTW_ISOLATION_ROLE: [],
   PTW_ISSUER_ROLE: [
     { Config_Type: 'PTW_ISSUER_ROLE', Config_Code: 'PTW_ISSU', Config_Desc: 'PERMIT ISSUER', Parent_Code: '', Active: 'X' }
   ],
-  PTW_SAFETY_ROLE: [
-    { Config_Type: 'PTW_SAFETY_ROLE', Config_Code: 'PTW_SAFE', Config_Desc: 'PERMIT SAFETY OFFICER', Parent_Code: '', Active: 'X' }
-  ]
+  PTW_SAFETY_ROLE: []
 };
 
 class ConfigApiService {
@@ -337,10 +331,7 @@ class ConfigApiService {
       'PTW_APPROVAL_ROLE',
       'PTW_AREA_ROLE',
       'PTW_GASTESTER_ROLE',
-      'PTW_HOLDER_ROLE',
-      'PTW_ISOLATION_ROLE',
-      'PTW_ISSUER_ROLE',
-      'PTW_SAFETY_ROLE'
+      'PTW_ISSUER_ROLE'
     ];
 
     try {

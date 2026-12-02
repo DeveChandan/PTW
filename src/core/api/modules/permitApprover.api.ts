@@ -1,6 +1,6 @@
 import odataClient from '../odataClient';
 import { ODATA_ENTITIES, ODATA_ACTIONS, buildODataQuery } from '../odataEndpoints';
-import { ApprovalRecord, PermitApproval, PermitHeader } from '../../types/ptw.types';
+import { ApprovalRecord, PermitApproval, PermitHeader, ChkRecord, WorkerRecord } from '../../types/ptw.types';
 import { ODataCollectionResponse } from '../../types/odata.types';
 import { getRequiredApproversForPermit, TimeBandId } from '../../ptw/approvalMatrix';
 import { notifyPermitMutated } from './permitCacheInvalidator';
@@ -381,10 +381,12 @@ export const permitApproverApi = {
    * POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.approve
    * Payload: { PermitNo: string, Comments: string }
    */
-  async executeApproveAction(params: { permitNo: string; comments?: string }): Promise<any> {
+  async executeApproveAction(params: { permitNo: string; comments?: string; plant?: string; workCenter?: string }): Promise<any> {
     const payload = {
       PermitNo: params.permitNo,
-      Comments: params.comments || ''
+      Comments: params.comments || '',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
     const response = await odataClient.post(ODATA_ACTIONS.APPROVE, payload);
     notifyPermitMutated(params.permitNo);
@@ -396,10 +398,12 @@ export const permitApproverApi = {
    * POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.reject
    * Payload: { PermitNo: string, Reason: string }
    */
-  async executeRejectAction(params: { permitNo: string; reason: string }): Promise<any> {
+  async executeRejectAction(params: { permitNo: string; reason: string; plant?: string; workCenter?: string }): Promise<any> {
     const payload = {
       PermitNo: params.permitNo,
-      Reason: params.reason || ''
+      Reason: params.reason || '',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
     const response = await odataClient.post(ODATA_ACTIONS.REJECT, payload);
     notifyPermitMutated(params.permitNo);
@@ -411,10 +415,12 @@ export const permitApproverApi = {
    * POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.acceptPermit
    * Payload: { PermitNo: string, Comments: string }
    */
-  async executeAcceptPermitAction(params: { permitNo: string; comments?: string }): Promise<any> {
+  async executeAcceptPermitAction(params: { permitNo: string; comments?: string; plant?: string; workCenter?: string }): Promise<any> {
     const payload = {
       PermitNo: params.permitNo,
-      Comments: params.comments || ''
+      Comments: params.comments || '',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
     const response = await odataClient.post(ODATA_ACTIONS.ACCEPT_PERMIT, payload);
     notifyPermitMutated(params.permitNo);
@@ -426,10 +432,12 @@ export const permitApproverApi = {
    * POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.rejectAcceptor
    * Payload: { PermitNo: string, Reason: string }
    */
-  async executeRejectAcceptorAction(params: { permitNo: string; reason: string }): Promise<any> {
+  async executeRejectAcceptorAction(params: { permitNo: string; reason: string; plant?: string; workCenter?: string }): Promise<any> {
     const payload = {
       PermitNo: params.permitNo,
-      Reason: params.reason || ''
+      Reason: params.reason || '',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
     const response = await odataClient.post(ODATA_ACTIONS.REJECT_ACCEPTOR, payload);
     notifyPermitMutated(params.permitNo);
@@ -439,14 +447,14 @@ export const permitApproverApi = {
   /**
    * Convenience method to accept permit as acceptor
    */
-  async acceptPermit(params: { permitNo: string; comments?: string }): Promise<any> {
+  async acceptPermit(params: { permitNo: string; comments?: string; plant?: string; workCenter?: string }): Promise<any> {
     return this.executeAcceptPermitAction(params);
   },
 
   /**
    * Convenience method to reject permit as acceptor
    */
-  async rejectAcceptor(params: { permitNo: string; reason: string }): Promise<any> {
+  async rejectAcceptor(params: { permitNo: string; reason: string; plant?: string; workCenter?: string }): Promise<any> {
     return this.executeRejectAcceptorAction(params);
   },
 
@@ -455,10 +463,12 @@ export const permitApproverApi = {
    * POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.completeAreaOperator
    * Payload: { PermitNo: string, Comments: string }
    */
-  async executeCompleteAreaOperatorAction(params: { permitNo: string; comments?: string }): Promise<any> {
+  async executeCompleteAreaOperatorAction(params: { permitNo: string; comments?: string; plant?: string; workCenter?: string }): Promise<any> {
     const payload = {
       PermitNo: params.permitNo,
-      Comments: params.comments || ''
+      Comments: params.comments || '',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
     const response = await odataClient.post(ODATA_ACTIONS.COMPLETE_AREA_OPERATOR, payload);
     notifyPermitMutated(params.permitNo);
@@ -470,10 +480,12 @@ export const permitApproverApi = {
    * POST /Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.rejectAreaOperator
    * Payload: { PermitNo: string, Reason: string }
    */
-  async executeRejectAreaOperatorAction(params: { permitNo: string; reason: string }): Promise<any> {
+  async executeRejectAreaOperatorAction(params: { permitNo: string; reason: string; plant?: string; workCenter?: string }): Promise<any> {
     const payload = {
       PermitNo: params.permitNo,
-      Reason: params.reason || ''
+      Reason: params.reason || '',
+      ...(params.plant ? { Plant: params.plant.trim().toUpperCase() } : {}),
+      ...(params.workCenter ? { WorkCenter: params.workCenter.trim().toUpperCase() } : {})
     };
     const response = await odataClient.post(ODATA_ACTIONS.REJECT_AREA_OPERATOR, payload);
     notifyPermitMutated(params.permitNo);
@@ -483,14 +495,14 @@ export const permitApproverApi = {
   /**
    * Convenience method to complete / accept permit as Area Operator
    */
-  async completeAreaOperator(params: { permitNo: string; comments?: string }): Promise<any> {
+  async completeAreaOperator(params: { permitNo: string; comments?: string; plant?: string; workCenter?: string }): Promise<any> {
     return this.executeCompleteAreaOperatorAction(params);
   },
 
   /**
    * Convenience method to reject permit as Area Operator
    */
-  async rejectAreaOperator(params: { permitNo: string; reason: string }): Promise<any> {
+  async rejectAreaOperator(params: { permitNo: string; reason: string; plant?: string; workCenter?: string }): Promise<any> {
     return this.executeRejectAreaOperatorAction(params);
   },
 
@@ -509,7 +521,9 @@ export const permitApproverApi = {
     if (record.Action === 'AP') {
       const actionResult = await this.executeApproveAction({
         permitNo: record.PermitNo,
-        comments: record.Comments || ''
+        comments: record.Comments || '',
+        plant: record.Plant,
+        workCenter: record.WorkCenter
       });
       return (actionResult as ApprovalRecord) || record;
     }
@@ -518,7 +532,9 @@ export const permitApproverApi = {
     if (record.Action === 'RJ') {
       const actionResult = await this.executeRejectAction({
         permitNo: record.PermitNo,
-        reason: record.Comments || ''
+        reason: record.Comments || '',
+        plant: record.Plant,
+        workCenter: record.WorkCenter
       });
       return (actionResult as ApprovalRecord) || record;
     }
@@ -527,7 +543,9 @@ export const permitApproverApi = {
     if (record.Action === 'AC' || record.Action === 'ACCP' || record.Action === 'ACCEPT') {
       const actionResult = await this.executeAcceptPermitAction({
         permitNo: record.PermitNo,
-        comments: record.Comments || ''
+        comments: record.Comments || '',
+        plant: record.Plant,
+        workCenter: record.WorkCenter
       });
       return (actionResult as ApprovalRecord) || record;
     }
@@ -536,7 +554,9 @@ export const permitApproverApi = {
     if (record.Action === 'RJA' || record.Action === 'REJECT_ACCEPTOR') {
       const actionResult = await this.executeRejectAcceptorAction({
         permitNo: record.PermitNo,
-        reason: record.Comments || ''
+        reason: record.Comments || '',
+        plant: record.Plant,
+        workCenter: record.WorkCenter
       });
       return (actionResult as ApprovalRecord) || record;
     }
@@ -545,7 +565,9 @@ export const permitApproverApi = {
     if (record.Action === 'CAO' || record.Action === 'COMPLETE_AREA_OPERATOR') {
       const actionResult = await this.executeCompleteAreaOperatorAction({
         permitNo: record.PermitNo,
-        comments: record.Comments || ''
+        comments: record.Comments || '',
+        plant: record.Plant,
+        workCenter: record.WorkCenter
       });
       return (actionResult as ApprovalRecord) || record;
     }
@@ -554,7 +576,9 @@ export const permitApproverApi = {
     if (record.Action === 'RAO' || record.Action === 'REJECT_AREA_OPERATOR') {
       const actionResult = await this.executeRejectAreaOperatorAction({
         permitNo: record.PermitNo,
-        reason: record.Comments || ''
+        reason: record.Comments || '',
+        plant: record.Plant,
+        workCenter: record.WorkCenter
       });
       return (actionResult as ApprovalRecord) || record;
     }
@@ -613,7 +637,9 @@ export const permitApproverApi = {
       SignedBy: record.SignedBy || '',
       ActionDate: record.ActionDate !== undefined && record.ActionDate !== null ? record.ActionDate : date,
       ActionTime: record.ActionTime || time,
-      Comments: record.Comments || ''
+      Comments: record.Comments || '',
+      ...(record.Plant ? { Plant: record.Plant.trim().toUpperCase() } : {}),
+      ...(record.WorkCenter ? { WorkCenter: record.WorkCenter.trim().toUpperCase() } : {})
     };
 
     const response = await odataClient.post<ApprovalRecord>(ODATA_ENTITIES.APPROVAL, payload);
@@ -743,6 +769,75 @@ export const permitApproverApi = {
     const endpoint = `${ODATA_ENTITIES.PERMIT_INFO}${query}`;
     const response = await odataClient.get<ODataCollectionResponse<PermitHeader>>(endpoint);
     return response.data?.value || [];
+  },
+
+  /**
+   * Saves permit-type checklist (_CHK) rows for an existing permit
+   * via SAP RAP association POST PermitInfo(Permit_No='<PermitNo>')/_CHK.
+   */
+  async savePermitChecklist(
+    permitNo: string,
+    items: ChkRecord[]
+  ): Promise<ChkRecord[]> {
+    const cleanPermit = permitNo.trim().replace(/'/g, "''");
+    const saved: ChkRecord[] = [];
+
+    for (const item of items) {
+      const qId = String(item.QuestionnaireId || '').trim().slice(0, 6);
+      const pType = String(item.PermitType || '').trim().slice(0, 10);
+      const answer = String(item.Answer || '').trim().slice(0, 3).toUpperCase();
+      const remarks = String(item.Remarks || '').trim().slice(0, 255);
+      if (!qId || !pType || !answer) continue;
+
+      await odataClient.post(`${ODATA_ENTITIES.PERMIT_INFO}(Permit_No='${cleanPermit}')/_CHK`, {
+        QuestionnaireId: qId,
+        PermitType: pType,
+        Answer: answer,
+        Remarks: remarks
+      });
+      saved.push({ PermitNo: permitNo.trim(), QuestionnaireId: qId, PermitType: pType, Answer: answer, Remarks: remarks });
+    }
+
+    notifyPermitMutated(permitNo.trim());
+    return saved;
+  },
+
+  /**
+   * Adds a worker row to an existing permit via POST /PermitInfo('<PermitNo>')/_Worker.
+   * SAP RAP determination `updatePersonsQty` automatically recalculates `PersonsQty` on the header.
+   */
+  async addPermitWorker(
+    permitNo: string,
+    worker: Omit<WorkerRecord, 'PermitNo'>
+  ): Promise<WorkerRecord> {
+    const cleanPermit = permitNo.trim().replace(/'/g, "''");
+    const payload = {
+      ItemNo: String(worker.ItemNo || '1').trim().slice(0, 4),
+      WorkerTypeCode: String(worker.WorkerTypeCode || 'EMP').trim().slice(0, 10),
+      WorkerName: String(worker.WorkerName || '').trim().slice(0, 64),
+      PhoneNo: String(worker.PhoneNo || '').trim().slice(0, 20),
+      ContractorId: String(worker.ContractorId || '').trim().slice(0, 20),
+      ContractorName: String(worker.ContractorName || '').trim().slice(0, 64),
+      EmpId: String(worker.EmpId || '').trim().slice(0, 20),
+      Shift: String(worker.Shift || '').trim().slice(0, 10)
+    };
+    const response = await odataClient.post<WorkerRecord>(
+      `${ODATA_ENTITIES.PERMIT_INFO}(Permit_No='${cleanPermit}')/_Worker`,
+      payload
+    );
+    notifyPermitMutated(permitNo.trim());
+    return response.data || { PermitNo: permitNo.trim(), ...payload };
+  },
+
+  /**
+   * Deletes a worker row from an existing permit via DELETE /Worker(PermitNo='...',ItemNo='...').
+   * SAP RAP determination `updatePersonsQty` automatically recalculates `PersonsQty` on the header.
+   */
+  async deletePermitWorker(permitNo: string, itemNo: string): Promise<void> {
+    const cleanPermit = permitNo.trim().replace(/'/g, "''");
+    const cleanItem = itemNo.trim().replace(/'/g, "''");
+    await odataClient.delete(`${ODATA_ENTITIES.WORKER}(PermitNo='${cleanPermit}',ItemNo='${cleanItem}')`);
+    notifyPermitMutated(permitNo.trim());
   },
 
   /**

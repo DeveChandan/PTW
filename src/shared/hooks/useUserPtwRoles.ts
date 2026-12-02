@@ -1,11 +1,17 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { authApi } from '../../core/api/modules/auth.api';
-import { activePtwRoles, normalizePtwRoles } from '../../core/auth/ptwAccess';
+import {
+  activePtwRoles,
+  extractUserRoleScopes,
+  normalizePtwRoles,
+  type UserRoleScopeEntry
+} from '../../core/auth/ptwAccess';
 import type { SapUser } from '../../core/auth/sapAuthContext';
 
 export interface UserPtwRolesResult {
   roles: string[];
   displayRoles: string[];
+  roleScopes: UserRoleScopeEntry[];
   isLoadingRoles: boolean;
   isUserAdmin: boolean;
   hasApproverRole: boolean;
@@ -20,11 +26,15 @@ export interface UserPtwRolesResult {
  * Custom React Hook: useUserPtwRoles
  *
  * Dedicated hook to read and evaluate the active user's authorizations strictly from
- * SAP OData V4 /UserRole entity set (SAP_USER, PTW_ROLE, ACTIVE).
+ * SAP OData V4 /UserRole entity set (SAP_USER, PTW_ROLE, ACTIVE, PLANT, WORKCENTER).
  * Excludes generic /PFCGUsers PFCG roles to ensure proper PTW permission governance.
  */
 export function useUserPtwRoles(user: SapUser | null): UserPtwRolesResult {
-  const [snapshot, setSnapshot] = useState<{ key: string; roles: string[] } | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    key: string;
+    roles: string[];
+    roleScopes: UserRoleScopeEntry[];
+  } | null>(null);
   const [isLoadingRoles, setIsLoadingRoles] = useState(true);
   const requestRef = useRef<AbortController | null>(null);
   const identityKey = user ? JSON.stringify([user.id, user.client]) : '';
@@ -37,9 +47,13 @@ export function useUserPtwRoles(user: SapUser | null): UserPtwRolesResult {
     setIsLoadingRoles(true);
     try {
       if (!user?.id) return;
-      const records = await authApi.fetchUserRoles(user.id, user.client, controller.signal);
+      const records = await authApi.fetchUserRoles(user.id, user.client, controller.signal, true);
       if (!controller.signal.aborted) {
-        setSnapshot({ key: identityKey, roles: activePtwRoles(records, user.id) });
+        setSnapshot({
+          key: identityKey,
+          roles: activePtwRoles(records, user.id),
+          roleScopes: extractUserRoleScopes(records, user.id)
+        });
       }
     } catch {
       // Unavailable or denied permissions never restore login-time or cached roles.
@@ -54,6 +68,10 @@ export function useUserPtwRoles(user: SapUser | null): UserPtwRolesResult {
   }, [fetchRolesFromSap]);
 
   const displayRoles = useMemo(() => snapshot?.key === identityKey ? snapshot.roles : [], [snapshot, identityKey]);
+  const roleScopes = useMemo(
+    () => (snapshot?.key === identityKey ? snapshot.roleScopes : (user?.roleScopes || [])),
+    [snapshot, identityKey, user?.roleScopes]
+  );
   const normalizedRoles = useMemo(() => normalizePtwRoles(displayRoles), [displayRoles]);
 
   const isUserAdmin = useMemo(() => {
@@ -124,6 +142,7 @@ export function useUserPtwRoles(user: SapUser | null): UserPtwRolesResult {
   return {
     roles: normalizedRoles,
     displayRoles,
+    roleScopes,
     isLoadingRoles,
     isUserAdmin,
     hasApproverRole,
