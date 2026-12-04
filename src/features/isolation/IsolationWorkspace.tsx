@@ -11,6 +11,11 @@ import {
   isPointZeroEnergy
 } from '../../core/types/isolation.types';
 import { isolationApi } from '../../core/api/modules/isolation.api';
+import {
+  canDeisolateForLinkedPermit,
+  isLockTagRequiredForIsolType,
+  validateIsolationPointsLockTags
+} from '../../core/api/modules/isolation.validation';
 import { sitePermitApi } from '../../core/api/modules/sitePermit.api';
 import {
   auditLogApi,
@@ -74,6 +79,29 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
   const [normalizeReason, setNormalizeReason] = useState<string>('Restored state confirmed after de-isolation.');
   const [isNormalizing, setIsNormalizing] = useState<boolean>(false);
 
+  // CRTD-Only Isolation Point Edit Modal State
+  const [editingPoint, setEditingPoint] = useState<SapIsolationItem | null>(null);
+  const [editPointForm, setEditPointForm] = useState<{
+    ReferenceType: 'EQUI' | 'FLOC';
+    ReferenceId: string;
+    IsolationPoint: string;
+    IsolType: string;
+    IsolMethod: string;
+    IsolatedState: string;
+    LockTagNo: string;
+    Remarks: string;
+  }>({
+    ReferenceType: 'EQUI',
+    ReferenceId: '',
+    IsolationPoint: '',
+    IsolType: 'MECH',
+    IsolMethod: 'VALVE',
+    IsolatedState: 'CLOSED',
+    LockTagNo: '',
+    Remarks: ''
+  });
+  const [isSavingPointEdit, setIsSavingPointEdit] = useState<boolean>(false);
+
   // Sorting & Pagination State for Certificates List
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
@@ -126,14 +154,54 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
     window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
   }, [viewMode, selectedIso]);
 
-  // Automatically fetch audit logs when viewing certificate details
+  const [linkedPermitStatus, setLinkedPermitStatus] = useState<string | null>(null);
+  const [loadingLinkedPermit, setLoadingLinkedPermit] = useState<boolean>(false);
+
+  const refreshLinkedPermitStatus = async (permitNo?: string, signal?: AbortSignal) => {
+    const cleanNo = (permitNo || '').trim();
+    if (!cleanNo) {
+      setLinkedPermitStatus(null);
+      setLoadingLinkedPermit(false);
+      return null;
+    }
+    setLoadingLinkedPermit(true);
+    try {
+      const permit = await sitePermitApi.read(cleanNo, signal, true);
+      const status = (permit?.Status || '').trim().toUpperCase() || null;
+      if (!signal?.aborted) {
+        setLinkedPermitStatus(status);
+      }
+      return status;
+    } catch {
+      if (!signal?.aborted) {
+        setLinkedPermitStatus(null);
+      }
+      return null;
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingLinkedPermit(false);
+      }
+    }
+  };
+
+  // Automatically fetch audit logs and linked permit status when viewing certificate details
   useEffect(() => {
+    const controller = new AbortController();
     if (viewMode === 'detail' && selectedIso?.IsolationNo) {
       loadIsoAuditLogs(selectedIso.IsolationNo, selectedIso.PermitNo);
+      void refreshLinkedPermitStatus(selectedIso.PermitNo, controller.signal);
     } else if (viewMode !== 'detail') {
       setIsoAuditLogs([]);
+      setLinkedPermitStatus(null);
+      setLoadingLinkedPermit(false);
     }
-  }, [viewMode, selectedIso?.IsolationNo]);
+    return () => controller.abort();
+  }, [viewMode, selectedIso?.IsolationNo, selectedIso?.PermitNo]);
+
+  const linkedPermitDeisolationGuard = useMemo(
+    () => canDeisolateForLinkedPermit(selectedIso?.PermitNo, linkedPermitStatus, loadingLinkedPermit),
+    [selectedIso?.PermitNo, linkedPermitStatus, loadingLinkedPermit]
+  );
 
   const showNotification = (type: 'success' | 'error' | 'info' | 'warning', text: string) => {
     setNotification({ type: type === 'warning' ? 'error' : type, text });
@@ -403,6 +471,12 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
         reason: 'This point has already been de-isolated and restored.',
       };
     }
+    if (!linkedPermitDeisolationGuard.allowed) {
+      return {
+        eligible: false,
+        reason: linkedPermitDeisolationGuard.reason,
+      };
+    }
 
     const allItems = selectedIso._Item || [];
     if (!allItems.length) {
@@ -457,6 +531,91 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
     return unnormalized.length ? unnormalized[unnormalized.length - 1] : null;
   }, [selectedIso]);
 
+  const handleOpenEditPointModal = (item: SapIsolationItem, fallbackIndex?: number) => {
+    if (!selectedIso || (selectedIso.Status || 'CRTD').trim().toUpperCase() !== 'CRTD') {
+      toast.warning('Isolation points can only be edited while the certificate is in CRTD status.', {
+        title: 'Edit Locked After Approval'
+      });
+      return;
+    }
+    const paddedNo = formatItemNo(item.ItemNo, fallbackIndex);
+    setEditingPoint({ ...item, ItemNo: paddedNo });
+    setEditPointForm({
+      ReferenceType: item.ReferenceType === 'FLOC' ? 'FLOC' : 'EQUI',
+      ReferenceId: item.ReferenceId || '',
+      IsolationPoint: item.IsolationPoint || '',
+      IsolType: item.IsolType || 'MECH',
+      IsolMethod: item.IsolMethod || 'VALVE',
+      IsolatedState: item.IsolatedState || 'CLOSED',
+      LockTagNo: item.LockTagNo || '',
+      Remarks: item.Remarks || ''
+    });
+  };
+
+  const handleSavePointEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedIso?.IsolationNo || !editingPoint?.ItemNo || isSavingPointEdit) return;
+    if ((selectedIso.Status || 'CRTD').trim().toUpperCase() !== 'CRTD') {
+      toast.warning('Cannot edit isolation points after certificate approval.', {
+        title: 'Edit Locked'
+      });
+      setEditingPoint(null);
+      return;
+    }
+    if (!editPointForm.IsolationPoint.trim() || !editPointForm.ReferenceId.trim()) {
+      toast.warning('Reference ID and Isolation Point name are mandatory.', { title: 'Point Incomplete' });
+      return;
+    }
+    const lockTagErr = validateIsolationPointsLockTags([
+      {
+        IsolType: editPointForm.IsolType,
+        LockTagNo: editPointForm.LockTagNo,
+        IsolationPoint: editPointForm.IsolationPoint
+      }
+    ]);
+    if (lockTagErr) {
+      toast.warning(lockTagErr, { title: 'Lock Tag Missing' });
+      return;
+    }
+
+    setIsSavingPointEdit(true);
+    try {
+      await isolationApi.updateItem(
+        selectedIso.IsolationNo,
+        editingPoint.ItemNo,
+        {
+          ReferenceType: editPointForm.ReferenceType,
+          ReferenceId: editPointForm.ReferenceId.trim(),
+          IsolationPoint: editPointForm.IsolationPoint.trim().toUpperCase(),
+          IsolType: editPointForm.IsolType,
+          IsolMethod: editPointForm.IsolMethod,
+          IsolatedState: editPointForm.IsolatedState,
+          LockTagNo: editPointForm.LockTagNo.trim().toUpperCase(),
+          Remarks: editPointForm.Remarks.trim()
+        },
+        (editingPoint as SapIsolationItem & { '@odata.etag'?: string })['@odata.etag']
+      );
+      const refreshed = await isolationApi.read(selectedIso.IsolationNo);
+      if (refreshed) {
+        setSelectedIso(refreshed);
+        setIsolations((prev) =>
+          prev.map((i) => (i.IsolationNo === refreshed.IsolationNo ? refreshed : i))
+        );
+        loadIsoAuditLogs(refreshed.IsolationNo, refreshed.PermitNo, true);
+      }
+      setEditingPoint(null);
+      toast.success(`Updated Isolation Point #${editingPoint.ItemNo} in SAP.`, {
+        title: 'Point Updated'
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update isolation point in SAP.', {
+        title: 'Point Update Failed'
+      });
+    } finally {
+      setIsSavingPointEdit(false);
+    }
+  };
+
   const handleOpenNormalizeModal = (item: SapIsolationItem, fallbackIndex?: number) => {
     const eligibility = isItemEligibleForDeisolation(item);
     if (!eligibility.eligible) {
@@ -485,6 +644,17 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
     const targetReason = normalizeReason.trim() || 'Restored state confirmed after de-isolation.';
     setIsNormalizing(true);
     try {
+      if (selectedIso.PermitNo?.trim()) {
+        const liveStatus = await refreshLinkedPermitStatus(selectedIso.PermitNo);
+        const liveGuard = canDeisolateForLinkedPermit(selectedIso.PermitNo, liveStatus, false);
+        if (!liveGuard.allowed) {
+          const lockMsg = liveGuard.reason || 'Close the linked permit before de-isolating.';
+          showNotification('warning', lockMsg);
+          toast.warning(lockMsg, { title: 'Permit Not Closed' });
+          setNormalizingItem(null);
+          return;
+        }
+      }
       await isolationApi.normalizeItem(
         selectedIso.IsolationNo,
         cleanItemNo,
@@ -826,6 +996,11 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
     }
     if (createPoints.some((p) => !p.IsolationPoint.trim() || !p.ReferenceId.trim())) {
       showNotification('warning', 'Please specify the Reference ID and physical isolation point name for all points.');
+      return;
+    }
+    const lockTagError = validateIsolationPointsLockTags(createPoints);
+    if (lockTagError) {
+      showNotification('warning', lockTagError);
       return;
     }
 
@@ -1922,6 +2097,44 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                 </span>
               }
             >
+              {/* Linked Permit Closure Lock Banner */}
+              {(selectedIso.Status === 'ISOL' || selectedIso.Status === 'APPR') &&
+                selectedIso.PermitNo?.trim() &&
+                !linkedPermitDeisolationGuard.allowed && (
+                  <div
+                    role="alert"
+                    className="mb-4 rounded-xl border border-rose-300 bg-rose-50/90 p-3.5 text-xs text-rose-950 flex flex-wrap items-center justify-between gap-3 shadow-2xs"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <span className="material-symbols-outlined text-[20px] text-rose-600 shrink-0 mt-0.5">
+                        lock
+                      </span>
+                      <div>
+                        <div className="font-bold flex flex-wrap items-center gap-2">
+                          <span>De-Isolation Locked — Linked Permit Not Closed</span>
+                          <span className="px-2 py-0.5 rounded-full bg-rose-200/80 text-rose-900 font-mono text-[10px]">
+                            Permit {selectedIso.PermitNo}: {loadingLinkedPermit ? 'CHECKING...' : linkedPermitStatus || 'UNVERIFIED'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-rose-800 mt-0.5">
+                          {linkedPermitDeisolationGuard.reason}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loadingLinkedPermit}
+                      onClick={() => void refreshLinkedPermitStatus(selectedIso.PermitNo)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 hover:bg-rose-100/70 font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
+                    >
+                      <span className={`material-symbols-outlined text-[14px] ${loadingLinkedPermit ? 'animate-spin' : ''}`}>
+                        refresh
+                      </span>
+                      <span>Refresh Permit Status</span>
+                    </button>
+                  </div>
+                )}
+
               {/* LOTO Reverse-Order Sequence Banner */}
               {(selectedIso.Status === 'ISOL' || selectedIso.Status === 'APPR') && selectedIso._Item && selectedIso._Item.length > 0 && (
                 <div className="mb-4 rounded-xl border border-teal-200 bg-gradient-to-r from-teal-50/90 via-sky-50/40 to-teal-50/80 p-3.5 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
@@ -1951,11 +2164,23 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                   {nextDeisolationTarget && (
                     <button
                       type="button"
+                      disabled={!linkedPermitDeisolationGuard.allowed}
                       onClick={() => handleOpenNormalizeModal(nextDeisolationTarget)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shadow-xs active:scale-95 transition-all cursor-pointer shrink-0"
+                      title={
+                        !linkedPermitDeisolationGuard.allowed
+                          ? linkedPermitDeisolationGuard.reason
+                          : `De-Isolate Item #${formatItemNo(nextDeisolationTarget.ItemNo)}`
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shadow-xs active:scale-95 transition-all cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
                     >
-                      <span className="material-symbols-outlined text-[15px]">restore</span>
-                      <span>De-Isolate Item #{formatItemNo(nextDeisolationTarget.ItemNo)}</span>
+                      <span className="material-symbols-outlined text-[15px]">
+                        {linkedPermitDeisolationGuard.allowed ? 'restore' : 'lock'}
+                      </span>
+                      <span>
+                        {linkedPermitDeisolationGuard.allowed
+                          ? `De-Isolate Item #${formatItemNo(nextDeisolationTarget.ItemNo)}`
+                          : 'Close Permit First'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -2073,30 +2298,43 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                               {item.Remarks || '—'}
                             </td>
                             <td className="p-3 text-right whitespace-nowrap">
-                              {isPointNormalized(item) || selectedIso.Status === 'NORM' ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg text-[11px]">
-                                  <span className="material-symbols-outlined text-[14px] text-emerald-600">check_circle</span>
-                                  <span>Normalized</span>
-                                </span>
-                              ) : eligibility.eligible ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenNormalizeModal(item, itemIndex)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] shadow-sm active:scale-95 transition-all cursor-pointer ring-2 ring-teal-500/30"
-                                  title={`De-Isolate & Normalize Point #${formatItemNo(item.ItemNo, itemIndex)} (Authorized: Next in reverse sequence)`}
-                                >
-                                  <span className="material-symbols-outlined text-[13px]">restore</span>
-                                  <span>Normalize Point</span>
-                                </button>
-                              ) : (
-                                <span
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 font-medium text-[11px] border border-slate-200 cursor-not-allowed"
-                                  title={eligibility.reason || 'Points must be de-isolated in reverse order of creation'}
-                                >
-                                  <span className="material-symbols-outlined text-[13px] text-slate-400">lock</span>
-                                  <span>{eligibility.nextItemNo ? `Wait for #${eligibility.nextItemNo}` : 'Locked'}</span>
-                                </span>
-                              )}
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {(selectedIso.Status || 'CRTD').trim().toUpperCase() === 'CRTD' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditPointModal(item, itemIndex)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#006398] font-bold text-[11px] transition-colors cursor-pointer"
+                                    title={`Edit Point #${formatItemNo(item.ItemNo, itemIndex)} (Available in CRTD status only)`}
+                                  >
+                                    <span className="material-symbols-outlined text-[13px]">edit</span>
+                                    <span>Edit</span>
+                                  </button>
+                                )}
+                                {isPointNormalized(item) || selectedIso.Status === 'NORM' ? (
+                                  <span className="inline-flex items-center gap-1 text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg text-[11px]">
+                                    <span className="material-symbols-outlined text-[14px] text-emerald-600">check_circle</span>
+                                    <span>Normalized</span>
+                                  </span>
+                                ) : eligibility.eligible ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenNormalizeModal(item, itemIndex)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] shadow-sm active:scale-95 transition-all cursor-pointer ring-2 ring-teal-500/30"
+                                    title={`De-Isolate & Normalize Point #${formatItemNo(item.ItemNo, itemIndex)} (Authorized: Next in reverse sequence)`}
+                                  >
+                                    <span className="material-symbols-outlined text-[13px]">restore</span>
+                                    <span>Normalize Point</span>
+                                  </button>
+                                ) : (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 font-medium text-[11px] border border-slate-200 cursor-not-allowed"
+                                    title={eligibility.reason || 'Points must be de-isolated in reverse order of creation'}
+                                  >
+                                    <span className="material-symbols-outlined text-[13px] text-slate-400">lock</span>
+                                    <span>{eligibility.nextItemNo ? `Wait for #${eligibility.nextItemNo}` : 'Locked'}</span>
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -3054,11 +3292,18 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                       </label>
 
                       <label>
-                        <span className="text-[11px] font-medium text-slate-600">Lock / Tag # *</span>
+                        <span className="text-[11px] font-medium text-slate-600">
+                          Lock / Tag #{' '}
+                          {isLockTagRequiredForIsolType(point.IsolType) ? (
+                            <span className="text-red-500">*</span>
+                          ) : (
+                            <span className="text-[10px] font-normal text-slate-400">(Assigned at approval)</span>
+                          )}
+                        </span>
                         <input
                           type="text"
-                          required
-                          placeholder="e.g. LT-0001"
+                          required={isLockTagRequiredForIsolType(point.IsolType)}
+                          placeholder={isLockTagRequiredForIsolType(point.IsolType) ? 'e.g. LT-0001' : 'Optional (at approval)'}
                           value={point.LockTagNo}
                           onChange={(e) =>
                             handlePointChange(idx, 'LockTagNo', e.target.value.toUpperCase())
@@ -3353,6 +3598,217 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                     )}
                   </button>
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* CRTD-Only Isolation Point Edit Modal */}
+      {editingPoint && selectedIso && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 top-0 left-0 right-0 bottom-0 z-[100] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingPointEdit) setEditingPoint(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-gradient-to-r from-sky-50 via-white to-white border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#006398] text-white flex items-center justify-center shadow-sm">
+                  <span className="material-symbols-outlined text-[20px]">edit_note</span>
+                </div>
+                <div>
+                  <h3 className="font-display font-bold text-base text-slate-900">
+                    Edit Isolation Point #{editingPoint.ItemNo}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-mono">
+                    Certificate {selectedIso.IsolationNo} · Status: {selectedIso.Status || 'CRTD'} (Editable before approval)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingPointEdit}
+                onClick={() => setEditingPoint(null)}
+                className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePointEdit} className="flex flex-col flex-1 min-h-0 m-0">
+              <div className="p-6 space-y-4 overflow-y-auto flex-1 text-xs">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="font-semibold text-slate-700 block mb-1">Reference Type</span>
+                    <select
+                      value={editPointForm.ReferenceType}
+                      onChange={(e) =>
+                        setEditPointForm((prev) => ({
+                          ...prev,
+                          ReferenceType: e.target.value === 'FLOC' ? 'FLOC' : 'EQUI'
+                        }))
+                      }
+                      className="ptw-input w-full bg-white"
+                    >
+                      <option value="EQUI">Equipment (EQUI)</option>
+                      <option value="FLOC">Functional Location (FLOC)</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-slate-700 block mb-1">
+                      Reference ID <span className="text-red-500">*</span>
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={editPointForm.ReferenceId}
+                      onChange={(e) => setEditPointForm((prev) => ({ ...prev, ReferenceId: e.target.value }))}
+                      className="ptw-input w-full font-mono"
+                    />
+                  </label>
+                </div>
+
+                <label className="block">
+                  <span className="font-semibold text-slate-700 block mb-1">
+                    Isolation Point <span className="text-red-500">*</span>
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={editPointForm.IsolationPoint}
+                    onChange={(e) =>
+                      setEditPointForm((prev) => ({ ...prev, IsolationPoint: e.target.value.toUpperCase() }))
+                    }
+                    className="ptw-input w-full font-mono uppercase"
+                  />
+                </label>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="font-semibold text-slate-700 block mb-1">Isolation Type</span>
+                    <select
+                      value={editPointForm.IsolType}
+                      onChange={(e) => setEditPointForm((prev) => ({ ...prev, IsolType: e.target.value }))}
+                      className="ptw-input w-full bg-white"
+                    >
+                      {(isolationTypes.length > 0 ? isolationTypes : [
+                        { Config_Code: 'ELEC', Config_Desc: 'ELECTRICAL' },
+                        { Config_Code: 'INHOVR', Config_Desc: 'INHIBITS AND OVERRIDES' },
+                        { Config_Code: 'MECH', Config_Desc: 'PROCESS/MECHANICAL' }
+                      ]).map((t) => (
+                        <option key={t.Config_Code} value={t.Config_Code}>
+                          {t.Config_Desc} ({t.Config_Code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="font-semibold text-slate-700 block mb-1">Method</span>
+                    <select
+                      value={editPointForm.IsolMethod}
+                      onChange={(e) => setEditPointForm((prev) => ({ ...prev, IsolMethod: e.target.value }))}
+                      className="ptw-input w-full bg-white"
+                    >
+                      {(isolMethods.length > 0 ? isolMethods : [
+                        { Config_Code: 'VALVE', Config_Desc: 'VALVE CLOSED' },
+                        { Config_Code: 'CB_RIRO', Config_Desc: 'CIRCUIT BREAKER (RI/RO)' }
+                      ]).map((m) => (
+                        <option key={m.Config_Code} value={m.Config_Code}>
+                          {m.Config_Desc} ({m.Config_Code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="font-semibold text-slate-700 block mb-1">Isolated State</span>
+                    <select
+                      value={editPointForm.IsolatedState}
+                      onChange={(e) => setEditPointForm((prev) => ({ ...prev, IsolatedState: e.target.value }))}
+                      className="ptw-input w-full bg-white"
+                    >
+                      {(isolatedStates.length > 0 ? isolatedStates : [
+                        { Config_Code: 'CLOSED', Config_Desc: 'CLOSED' },
+                        { Config_Code: 'LOCKED', Config_Desc: 'LOCKED' },
+                        { Config_Code: 'RACKED_OUT', Config_Desc: 'RACKED OUT' },
+                        { Config_Code: 'APPLIED', Config_Desc: 'APPLIED' }
+                      ]).map((s) => (
+                        <option key={s.Config_Code} value={s.Config_Code}>
+                          {s.Config_Desc} ({s.Config_Code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="font-semibold text-slate-700 block mb-1">
+                      Lock / Tag No{' '}
+                      {isLockTagRequiredForIsolType(editPointForm.IsolType) ? (
+                        <span className="text-red-500">*</span>
+                      ) : (
+                        <span className="text-[10px] font-normal text-slate-400">(Assigned at approval)</span>
+                      )}
+                    </span>
+                    <input
+                      type="text"
+                      required={isLockTagRequiredForIsolType(editPointForm.IsolType)}
+                      maxLength={30}
+                      placeholder={
+                        isLockTagRequiredForIsolType(editPointForm.IsolType)
+                          ? 'e.g. LT-1001'
+                          : 'Optional (entered at approval)'
+                      }
+                      value={editPointForm.LockTagNo}
+                      onChange={(e) =>
+                        setEditPointForm((prev) => ({ ...prev, LockTagNo: e.target.value.toUpperCase() }))
+                      }
+                      className="ptw-input w-full font-mono uppercase"
+                    />
+                  </label>
+                </div>
+
+                <label className="block">
+                  <span className="font-semibold text-slate-700 block mb-1">Point Remarks</span>
+                  <input
+                    type="text"
+                    maxLength={255}
+                    value={editPointForm.Remarks}
+                    onChange={(e) => setEditPointForm((prev) => ({ ...prev, Remarks: e.target.value }))}
+                    className="ptw-input w-full"
+                  />
+                </label>
+              </div>
+
+              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingPointEdit}
+                  onClick={() => setEditingPoint(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingPointEdit}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#006398] hover:bg-[#004f7a] text-white text-xs font-bold shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">
+                    {isSavingPointEdit ? 'progress_activity' : 'save'}
+                  </span>
+                  <span>{isSavingPointEdit ? 'Saving...' : 'Update Point'}</span>
+                </button>
               </div>
             </form>
           </div>

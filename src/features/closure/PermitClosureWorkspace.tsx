@@ -4,7 +4,8 @@ import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/type
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitClosureApi, CLOSURE_ROLES } from '../../core/api/modules/permitClosure.api';
 import { PermitClosureModal } from './PermitClosureModal';
-import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { PERMIT_CATEGORIES, getPermitValidityState } from '../../core/ptw/siteProcedure';
+import { PermitValidityBadge, useLiveNowMs } from '../../shared/components/PermitValidityBadge';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
@@ -92,6 +93,7 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
   }, [canAcceptorTab, canAreaOperatorTab, canIssuerTab]);
 
   const [activeTab, setActiveTab] = useState<ClosureTab>(defaultTab);
+  const nowMs = useLiveNowMs();
 
   // Ensure activeTab stays within the user's role-permitted tabs
   useEffect(() => {
@@ -789,7 +791,14 @@ export const PermitClosureWorkspace: React.FC<PermitClosureWorkspaceProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3">{renderStatusBadge(p.Status)}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-col items-start gap-1">
+                          {renderStatusBadge(p.Status)}
+                          {!['CLSD', 'CLOS', 'REJT', 'CANC'].includes((p.Status || '').trim().toUpperCase()) && (
+                            <PermitValidityBadge validity={getPermitValidityState(p, nowMs)} mode="overdue" />
+                          )}
+                        </div>
+                      </td>
 
                       <td className="py-2.5 px-3 max-w-xs truncate" title={p.JobDesc}>
                         {p.JobDesc || 'N/A'}

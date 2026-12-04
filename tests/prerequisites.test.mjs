@@ -11,11 +11,11 @@ const permit = () => ({ Permit_No: '0000000001', Status: 'INTD', IsolationRequir
 const request = () => ({ RequestId: '12345678-1234-1234-1234-123456789012', Kind: 'ISOLATION', Decision: 'SAVE', Comments: 'Recorded by module user', IsolationPoints: [{ IsolationPoint: 'Valve V1', IsolType: 'MECH', IsolMethod: 'Lock', LockTagNo: 'L1', IsIsolated: true, ZeroEnergyConf: true }] });
 const create = () => ({ ExecDept: 'Maintenance', IsolationRequired: 'N', GasTestRequired: 'N', PermitType: 'COLD', Werks: '1000', Aufnr: '1', JobDesc: 'Inspect', SupvName: 'Supervisor', ValidFromD: '2099-01-01', ValidFromT: '08:00', ValidToD: '2099-01-01', ValidToT: '16:00', PersonsQty: 1, _Worker: [{ WorkerName: 'Worker', WorkerTypeCode: 'EMP', EmpId: '1' }], _HazardControl: [{ HazardDesc: 'Energy', ControlDesc: 'Control' }] });
 
-test('creation status and approval matrix require ALL required checks, not either check', () => {
+test('creation status requires INTD only when gas test is Yes; isolation Yes with gas No creates CRTD', () => {
   for (const isolation of ['Y', 'N']) for (const gas of ['Y', 'N']) {
-    assert.equal(initialPermitStatus(isolation, gas), isolation === 'N' && gas === 'N' ? 'CRTD' : 'INTD');
+    assert.equal(initialPermitStatus(isolation, gas), gas === 'Y' ? 'INTD' : 'CRTD');
     for (const iApproved of [false, true]) for (const gApproved of [false, true]) {
-      assert.equal(prerequisiteStatus(isolation, gas, iApproved, gApproved), (isolation === 'N' || iApproved) && (gas === 'N' || gApproved) ? 'CRTD' : 'INTD');
+      assert.equal(prerequisiteStatus(isolation, gas, iApproved, gApproved), (gas === 'N' || gApproved) ? 'CRTD' : 'INTD');
     }
     const body = preparePermitCreate({ ...create(), IsolationRequired: isolation, GasTestRequired: gas, GasTestFreqHr: '2' });
     assert.equal(body.Status, initialPermitStatus(isolation, gas));
@@ -50,11 +50,11 @@ test('create omits computed quantity, rejects contradictory LOTO and defers isol
   assert.throws(() => preparePermitCreate({...create(),LotoRequired:'Y'}), /LOTO requires isolation/);
   assert.throws(() => preparePermitCreate({...create(),LotoRequired:'X'}), /LOTO requires isolation/);
   const lotoY = preparePermitCreate({...create(),LotoRequired:'Y',IsolationRequired:'Y'});
-  assert.equal(lotoY.Status,'INTD');
+  assert.equal(lotoY.Status,'CRTD');
   assert.equal(lotoY.LotoRequired, 'X');
   assert.equal(lotoY.IsolationStatus, 'CRTD');
   const lotoX = preparePermitCreate({...create(),LotoRequired:'X',IsolationRequired:'X'});
-  assert.equal(lotoX.Status,'INTD');
+  assert.equal(lotoX.Status,'CRTD');
   assert.equal(lotoX.LotoRequired, 'X');
   assert.equal(lotoX.IsolationStatus, 'CRTD');
   const lotoN = preparePermitCreate({...create(),LotoRequired:'N',IsolationRequired:'N'});
@@ -105,7 +105,7 @@ test('creation with pending prerequisite cannot treat backend CRTD as success', 
   const original = odataClient.post;
   try {
     odataClient.post = async () => ({ data: { Permit_No: '0000000001', Status: 'CRTD' } });
-    await assert.rejects(() => permitCreateApi.createPermitDeepInsert({ ...create(), IsolationRequired: 'Y' }), PermitCreateUnconfirmedError);
+    await assert.rejects(() => permitCreateApi.createPermitDeepInsert({ ...create(), GasTestRequired: 'Y', GasTestFreqHr: '2' }), PermitCreateUnconfirmedError);
   } finally { odataClient.post = original; }
 });
 

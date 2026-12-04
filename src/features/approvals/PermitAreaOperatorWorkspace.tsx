@@ -5,7 +5,14 @@ import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/type
 import { resolveLinkedIsolations } from '../../core/ptw/prerequisites';
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitApproverApi } from '../../core/api/modules/permitApprover.api';
-import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { PERMIT_CATEGORIES, getPermitValidityState } from '../../core/ptw/siteProcedure';
+import {
+  PermitValidityBadge,
+  PermitValidityBanner,
+  useLiveNowMs,
+  matchesValidityFilter,
+  type ValidityQueueFilter
+} from '../../shared/components/PermitValidityBadge';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk } from '../permits/RiskMatrix5x5Section';
@@ -93,6 +100,8 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('PENDING_CLEARANCE');
+  const [validityFilter, setValidityFilter] = useState<ValidityQueueFilter>('ALL');
+  const nowMs = useLiveNowMs();
   const [dossierTab, setDossierTab] = useState<DossierTab>('clearance');
   const [mobileView, setMobileView] = useState<MobileView>(initialPermitNo ? 'detail' : 'queue');
 
@@ -397,6 +406,14 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   const handleCompleteAreaOperator = async () => {
     if (!selectedPermit || loadingDetail || detailSyncWarning) return;
 
+    if (getPermitValidityState(selectedPermit).isExpired) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} validity has ended (${selectedPermit.ValidToD || ''} ${selectedPermit.ValidToT || ''}). Field activation is locked; you can reject/return it.`,
+        { title: 'Validity Ended' }
+      );
+      return;
+    }
+
     if (!hasAreaOperatorAuthorization) {
       toast.error('You do not have the required Area Operator (PTW_AREA_OPP) role to complete this action.', {
         title: 'Authorization Required'
@@ -474,6 +491,14 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
   // Handle Area Operator Rejection Submission via SAP RAP Bound Action: rejectAreaOperator
   const handleRejectAreaOperator = async () => {
     if (!selectedPermit || loadingDetail || detailSyncWarning) return;
+
+    if (getPermitValidityState(selectedPermit).isExpired) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} validity has ended (${selectedPermit.ValidToD || ''} ${selectedPermit.ValidToT || ''}). Rejection is locked.`,
+        { title: 'Validity Ended' }
+      );
+      return;
+    }
 
     if (!hasAreaOperatorAuthorization) {
       toast.error('You do not have the required Area Operator (PTW_AREA_OPP) role to reject permits.', {
@@ -676,10 +701,19 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
     };
   }, [plant, areaOperatorScope.scopeKey, isUserAdmin, isLoadingRoles]);
 
+  const selectedValidity = useMemo(
+    () => getPermitValidityState(selectedPermit, nowMs),
+    [selectedPermit, nowMs]
+  );
+
   // Strictly filter permits by Area Operator's assigned Plant + Work Center
   const filteredPermits = useMemo(() => {
-    return permits.filter((p) => isPermitInUserScope(p, areaOperatorScope, isUserAdmin));
-  }, [permits, areaOperatorScope, isUserAdmin]);
+    return permits.filter(
+      (p) =>
+        isPermitInUserScope(p, areaOperatorScope, isUserAdmin) &&
+        matchesValidityFilter(p, validityFilter, nowMs)
+    );
+  }, [permits, areaOperatorScope, isUserAdmin, validityFilter, nowMs]);
 
   // Checklist counts
   const checkedCount = [checkAreaClear, checkSimopsEvaluated, checkProcessDepressurized, checkEmergencyRoutes].filter(Boolean).length;
@@ -1173,6 +1207,28 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                 </button>
               ))}
             </div>
+
+            <div className="flex items-center gap-1 pt-0.5">
+              <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">Validity:</span>
+              {([
+                { id: 'ALL', label: 'All' },
+                { id: 'VALID_ONLY', label: 'Hide Expired' },
+                { id: 'EXPIRED_ONLY', label: 'Expired Only' }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setValidityFilter(opt.id)}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition cursor-pointer ${
+                    validityFilter === opt.id
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Permit Queue Card List */}
@@ -1245,9 +1301,14 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                       {item.JobDesc || 'Standard maintenance activity'}
                     </p>
 
-                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono">
                       <span>Area: {item.AreaLoc || '—'}</span>
-                      <span>Resp: {item.SupvName || item.PersonResp || '—'}</span>
+                      <div className="flex items-center gap-1.5">
+                        {!['REJT', 'CANC', 'CLSD', 'CLOS'].includes((item.Status || '').trim().toUpperCase()) && (
+                          <PermitValidityBadge validity={getPermitValidityState(item, nowMs)} />
+                        )}
+                        <span>Resp: {item.SupvName || item.PersonResp || '—'}</span>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1833,12 +1894,15 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                           </div>
                         )}
 
+                        <PermitValidityBanner validity={selectedValidity} blockedActionLabel="Area Clearance & Activation" />
+
                         {/* Dual Action Execution Grid */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                           <button
                             type="button"
                             disabled={
                               submitting ||
+                              selectedValidity.isExpired ||
                               !isReadyForClearance ||
                               !isChecklistComplete ||
                               !hasAreaOperatorAuthorization ||
@@ -1848,7 +1912,9 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                             onClick={handleCompleteAreaOperator}
                             className="py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md shadow-indigo-600/20 transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                             title={
-                              !isReadyForClearance
+                              selectedValidity.isExpired
+                                ? `Permit validity ended (${selectedValidity.validToLabel}). Field activation is locked.`
+                                : !isReadyForClearance
                                 ? `Permit is in status ${selectedPermit.Status}. Section K Field Acceptance (ACCP) must be completed before clearance.`
                                 : !hasAreaOperatorAuthorization
                                 ? `Area Operator role required. Current roles: ${userRoles.join(', ') || 'None'}`
@@ -1861,6 +1927,11 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
                               <>
                                 <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
                                 <span>Submitting to SAP...</span>
+                              </>
+                            ) : selectedValidity.isExpired ? (
+                              <>
+                                <span className="material-symbols-outlined text-[18px]">event_busy</span>
+                                <span>Validity Ended (Locked)</span>
                               </>
                             ) : !isReadyForClearance ? (
                               <>
@@ -1887,11 +1958,18 @@ export const PermitAreaOperatorWorkspace: React.FC<PermitAreaOperatorWorkspacePr
 
                           <button
                             type="button"
-                            disabled={submitting || !hasAreaOperatorAuthorization || !isSelectedInScope}
+                            disabled={
+                              submitting ||
+                              selectedValidity.isExpired ||
+                              !hasAreaOperatorAuthorization ||
+                              !isSelectedInScope
+                            }
                             onClick={() => setShowRejectModal(true)}
                             className="py-3 px-4 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                             title={
-                              !hasAreaOperatorAuthorization
+                              selectedValidity.isExpired
+                                ? `Permit validity ended (${selectedValidity.validToLabel}). Rejection is locked.`
+                                : !hasAreaOperatorAuthorization
                                 ? 'Area Operator authorization required to reject permits'
                                 : 'Reject Permit (.rejectAreaOperator)'
                             }

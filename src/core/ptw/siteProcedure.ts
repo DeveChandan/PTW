@@ -295,6 +295,97 @@ function siteTime(date: string | null, time: string): number {
   const parsed = Date.parse(`${date}T${time.length === 5 ? time + ':00' : time}+05:30`);
   return Number.isFinite(parsed) && new Date(parsed + 330 * 60000).toISOString().slice(0, 10) === date ? parsed : NaN;
 }
+
+export type PermitValiditySeverity = 'expired' | 'expiring_soon' | 'valid' | 'unknown';
+
+export interface PermitValidityState {
+  isExpired: boolean;
+  isExpiringSoon: boolean;
+  severity: PermitValiditySeverity;
+  shortLabel: string;
+  label: string;
+  validToLabel: string;
+  remainingMs: number | null;
+}
+
+export function formatValidityDuration(ms: number): string {
+  const absMins = Math.floor(Math.max(0, ms) / 60000);
+  if (absMins < 1) return '<1m';
+  const days = Math.floor(absMins / (60 * 24));
+  const hours = Math.floor((absMins % (60 * 24)) / 60);
+  const mins = absMins % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}
+
+/**
+ * Evaluates whether a permit's IST validity window (ValidToD + ValidToT) has ended.
+ */
+export function getPermitValidityState(
+  permit?: { ValidToD?: string | null; ValidToT?: string | null } | null,
+  nowMs: number = Date.now()
+): PermitValidityState {
+  const rawDate = (permit?.ValidToD || '').trim();
+  const rawTime = (permit?.ValidToT || '').trim();
+  if (!rawDate) {
+    return {
+      isExpired: false,
+      isExpiringSoon: false,
+      severity: 'unknown',
+      shortLabel: '',
+      label: '',
+      validToLabel: '',
+      remainingMs: null
+    };
+  }
+  const effectiveTime = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(rawTime) ? rawTime : '23:59:59';
+  const endMs = siteTime(rawDate, effectiveTime);
+  if (!Number.isFinite(endMs)) {
+    return {
+      isExpired: false,
+      isExpiringSoon: false,
+      severity: 'unknown',
+      shortLabel: '',
+      label: '',
+      validToLabel: rawTime ? `${rawDate} ${rawTime}` : rawDate,
+      remainingMs: null
+    };
+  }
+  const remainingMs = endMs - nowMs;
+  const validToLabel = `${rawDate} ${effectiveTime.slice(0, 5)} IST`;
+  if (remainingMs <= 0) {
+    return {
+      isExpired: true,
+      isExpiringSoon: false,
+      severity: 'expired',
+      shortLabel: 'Validity Ended',
+      label: `Expired ${formatValidityDuration(-remainingMs)} ago`,
+      validToLabel,
+      remainingMs
+    };
+  }
+  if (remainingMs <= 30 * 60 * 1000) {
+    return {
+      isExpired: false,
+      isExpiringSoon: true,
+      severity: 'expiring_soon',
+      shortLabel: 'Expiring Soon',
+      label: `Expires in ${formatValidityDuration(remainingMs)}`,
+      validToLabel,
+      remainingMs
+    };
+  }
+  return {
+    isExpired: false,
+    isExpiringSoon: false,
+    severity: 'valid',
+    shortLabel: 'Valid',
+    label: `${formatValidityDuration(remainingMs)} left`,
+    validToLabel,
+    remainingMs
+  };
+}
 export function validateSitePermit(payload: PermitDeepInsertPayload): void {
   const rows = payload._Safety?.filter(record => record.Category === 'PTW') || [];
   // Preserve the legacy request contract. The site form always sends DOCV.

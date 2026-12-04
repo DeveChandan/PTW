@@ -47,12 +47,19 @@ export function CertificateActions({
   const [loadingVersion, setLoadingVersion] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState('');
+  const [lockTagDrafts, setLockTagDrafts] = useState<Record<string, string>>({});
   const lock = useRef(false);
 
   const eligible = !!user?.roles.some((role) => ELIGIBLE_ISOLATION_ROLES.includes(role));
 
   useEffect(() => {
     setActiveCert(certificate);
+    const drafts: Record<string, string> = {};
+    (certificate._Item || []).forEach((pt, idx) => {
+      const key = String(pt.ItemNo || idx + 1);
+      drafts[key] = (pt.LockTagNo || '').trim().toUpperCase();
+    });
+    setLockTagDrafts(drafts);
   }, [certificate]);
 
   // Auto-load single-entity ETag when certificate came from a collection list or $expand without ETag
@@ -82,16 +89,50 @@ export function CertificateActions({
       : false;
   const isNormalized = activeCert.Status === 'NORM' || allItemsNormalized;
   const isApproved = (activeCert.Status === 'APPR' || activeCert.Status === 'ISOL') && !allItemsNormalized;
+  const pointsNeedingLockTag = (activeCert._Item || []).filter(
+    (pt) => (pt.IsolType || '').trim().toUpperCase() === 'ELEC' || !(pt.LockTagNo || '').trim()
+  );
+  const missingLockTagOnApproval = (activeCert._Item || []).some((pt, idx) => {
+    const key = String(pt.ItemNo || idx + 1);
+    const val = (lockTagDrafts[key] ?? pt.LockTagNo ?? '').trim();
+    return !val;
+  });
 
   const run = async (action?: IsolationAction) => {
     if (lock.current || (action && (!confirmed || uncertain || !eligible))) return;
+    if (action === 'approveIsolation' && missingLockTagOnApproval) {
+      const errMsg = 'Enter Lock / Tag No for all isolation points (including Electrical points) before approving.';
+      setMessage(errMsg);
+      toast.warning(errMsg, { title: 'Lock / Tag No Required' });
+      return;
+    }
     lock.current = true;
     setBusy(true);
     setMessage('');
     let actionConfirmed = false;
     try {
       if (action) {
-        await backendWorkflowApi.isolation(activeCert, action);
+        let certForAction = activeCert;
+        if (action === 'approveIsolation' && (activeCert._Item || []).length > 0) {
+          let patchedAny = false;
+          for (let idx = 0; idx < (activeCert._Item || []).length; idx++) {
+            const pt = activeCert._Item![idx];
+            const key = String(pt.ItemNo || idx + 1);
+            const nextTag = (lockTagDrafts[key] ?? pt.LockTagNo ?? '').trim().toUpperCase();
+            const currentTag = (pt.LockTagNo || '').trim().toUpperCase();
+            if (nextTag && nextTag !== currentTag) {
+              await isolationApi.updateItem(activeCert.IsolationNo, pt.ItemNo || String(idx + 1), {
+                LockTagNo: nextTag
+              });
+              patchedAny = true;
+            }
+          }
+          if (patchedAny) {
+            const refreshed = await isolationApi.read(activeCert.IsolationNo);
+            if (refreshed) certForAction = refreshed;
+          }
+        }
+        await backendWorkflowApi.isolation(certForAction, action);
         actionConfirmed = true;
       }
       const latest = await isolationApi.read(activeCert.IsolationNo);
@@ -243,6 +284,58 @@ export function CertificateActions({
         </div>
       ) : (
         <>
+          {pointsNeedingLockTag.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px] text-amber-700">label</span>
+                  <span>Assign Lock / Tag No Before Approval</span>
+                </span>
+                <span className="text-[10px] font-mono text-amber-800">
+                  Required for ELEC &amp; any untagged points
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(activeCert._Item || []).map((pt, idx) => {
+                  const isElec = (pt.IsolType || '').trim().toUpperCase() === 'ELEC';
+                  const hasSavedTag = Boolean((pt.LockTagNo || '').trim());
+                  if (!isElec && hasSavedTag) return null;
+                  const key = String(pt.ItemNo || idx + 1);
+                  const val = lockTagDrafts[key] ?? pt.LockTagNo ?? '';
+                  return (
+                    <label
+                      key={key}
+                      className="flex flex-col gap-1 rounded-lg border border-amber-200/80 bg-white p-2 text-xs"
+                    >
+                      <span className="font-semibold text-slate-800 flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          #{key} · {pt.IsolationPoint}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[10px] text-slate-700">
+                          {pt.IsolType}
+                        </span>
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="Enter Lock / Tag No (e.g. LT-101) *"
+                        value={val}
+                        disabled={busy || uncertain || !eligible}
+                        maxLength={30}
+                        onChange={(e) =>
+                          setLockTagDrafts((prev) => ({
+                            ...prev,
+                            [key]: e.target.value.toUpperCase()
+                          }))
+                        }
+                        className="ptw-input font-mono text-xs uppercase py-1.5"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <label className="flex items-start gap-2 rounded-xl border border-slate-200/80 bg-white/80 p-2.5 text-xs text-slate-700 cursor-pointer">
             <input
               type="checkbox"
@@ -259,7 +352,14 @@ export function CertificateActions({
               <button
                 type="button"
                 key={action}
-                disabled={busy || loadingVersion || uncertain || !eligible || !confirmed}
+                disabled={
+                  busy ||
+                  loadingVersion ||
+                  uncertain ||
+                  !eligible ||
+                  !confirmed ||
+                  (action === 'approveIsolation' && missingLockTagOnApproval)
+                }
                 onClick={() => void run(action)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold shadow-2xs transition disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed ${variantClass}`}
               >

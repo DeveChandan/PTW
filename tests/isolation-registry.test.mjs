@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {test} from 'node:test';
 import {build} from 'esbuild';
-const result=await build({stdin:{contents:`export * from './src/core/api/modules/isolation.api';export * from './src/core/api/modules/gasTester.api';export * from './src/core/types/isolation.types';export * from './src/core/ptw/isolationTemplates';export {odataClient} from './src/core/api/odataClient';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',define:{'import.meta.env':'{}'}});
+const result=await build({stdin:{contents:`export * from './src/core/api/modules/isolation.api';export * from './src/core/api/modules/isolation.validation';export * from './src/core/api/modules/gasTester.api';export * from './src/core/types/isolation.types';export * from './src/core/ptw/isolationTemplates';export {odataClient} from './src/core/api/odataClient';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',define:{'import.meta.env':'{}'}});
 const mod={exports:{}};new Function('require','module','exports',result.outputFiles[0].text)(createRequire(import.meta.url),mod,mod.exports);
-const {isolationApi,gasTesterApi,odataClient,isPointNormalized,isPointIsolated,isPointZeroEnergy,STANDARD_ISOLATION_TEMPLATES}=mod.exports;
+const {isolationApi,isLockTagRequiredForIsolType,validateIsolationPointsLockTags,canDeisolateForLinkedPermit,gasTesterApi,odataClient,isPointNormalized,isPointIsolated,isPointZeroEnergy,STANDARD_ISOLATION_TEMPLATES}=mod.exports;
 test('isolation and gas reads propagate SAP failures and never return local fallback evidence',async()=>{
  const original=odataClient.get;
  try{
@@ -656,6 +656,74 @@ test('resolveSectionHIsolationData populates Section H from isolation approver h
   assert.equal(resBoth.other.name, 'MECH_OP');
   assert.equal(resBoth.other.date, '2026-11-26');
   assert.equal(resBoth.other.time, '09:20:05');
+});
+
+test('Lock / Tag No is optional at creation for ELEC and mandatory for MECH and INHOVR', () => {
+  assert.equal(isLockTagRequiredForIsolType('ELEC'), false);
+  assert.equal(isLockTagRequiredForIsolType('MECH'), true);
+  assert.equal(isLockTagRequiredForIsolType('INHOVR'), true);
+
+  assert.equal(
+    validateIsolationPointsLockTags([{ IsolType: 'ELEC', IsolationPoint: 'MCC-101', LockTagNo: '' }]),
+    null
+  );
+  assert.match(
+    validateIsolationPointsLockTags([{ IsolType: 'MECH', IsolationPoint: 'VALVE-1', LockTagNo: '' }]) || '',
+    /MECH/
+  );
+  assert.match(
+    validateIsolationPointsLockTags([{ IsolType: 'INHOVR', IsolationPoint: 'INT-01', LockTagNo: '' }]) || '',
+    /INHOVR/
+  );
+  assert.equal(
+    validateIsolationPointsLockTags([
+      { IsolType: 'ELEC', IsolationPoint: 'MCC-101', LockTagNo: '' },
+      { IsolType: 'MECH', IsolationPoint: 'VALVE-1', LockTagNo: 'LT-01' },
+      { IsolType: 'INHOVR', IsolationPoint: 'INT-01', LockTagNo: 'LT-02' }
+    ]),
+    null
+  );
+});
+
+test('isolationApi.updateItem patches Item entity with 4-digit ItemNo and rejects immutable fields', async () => {
+  const originalPatch = odataClient.patch;
+  let capturedUrl = '';
+  let capturedBody = null;
+  try {
+    odataClient.patch = async (url, body) => {
+      capturedUrl = url;
+      capturedBody = body;
+      return { data: { IsolationNo: 'ISO-100', ItemNo: '0001', ...body } };
+    };
+    const updated = await isolationApi.updateItem('ISO-100', '1', {
+      LockTagNo: 'lt-elec-9',
+      IsolationPoint: 'breaker-a1'
+    });
+    assert.equal(capturedUrl, "Item(IsolationNo='ISO-100',ItemNo='0001')");
+    assert.deepEqual(capturedBody, { LockTagNo: 'LT-ELEC-9', IsolationPoint: 'BREAKER-A1' });
+    assert.equal(updated.LockTagNo, 'LT-ELEC-9');
+
+    await assert.rejects(
+      () => isolationApi.updateItem('ISO-100', '1', { IsNormalized: 'X' }),
+      /cannot be edited/
+    );
+  } finally {
+    odataClient.patch = originalPatch;
+  }
+});
+
+test('canDeisolateForLinkedPermit blocks de-isolation when linked permit is not closed', () => {
+  assert.equal(canDeisolateForLinkedPermit('', '').allowed, true);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'ACTV', true).allowed, false);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'ACTV').allowed, false);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'ISSU').allowed, false);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'AROP').allowed, false);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', null).allowed, false);
+
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'CLSD').allowed, true);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'CLOS').allowed, true);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'REJT').allowed, true);
+  assert.equal(canDeisolateForLinkedPermit('0000000042', 'CANC').allowed, true);
 });
 
 

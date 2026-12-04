@@ -56,9 +56,19 @@ import {
 import { PermitWorkSelectionStep } from './PermitWorkSelectionStep';
 import { WorkSelection, referenceId, toPermitReferenceFields, isNotificationHeaderTextMode } from '../../core/api/modules/permitWorkLookup.api';
 import { configApi, checklistApi, isolationApi, attachmentApi, toSapChecklistPermitType, toSapPermitType, FALLBACK_CONFIG_DATA, FALLBACK_CHECKLISTS } from '../../core/api';
+import { isLockTagRequiredForIsolType, validateIsolationPointsLockTags } from '../../core/api/modules/isolation.validation';
 import { SapConfigRecord } from '../../core/types/config.types';
 import { SapChecklistItem, ChecklistAnswer, ChecklistAnswerType } from '../../core/types/checklist.types';
 import { PpeValueHelpDialog } from '../../shared/components/PpeValueHelpDialog';
+import { PpeMatrixCatalogSection } from './PpeMatrixCatalogSection';
+import { PermitTypeWorkflowModal } from './PermitTypeWorkflowModal';
+import {
+  CREW_LEDGER_ROW_COUNT,
+  buildCrewLedgerSlots,
+  extractWorkersFromSlots,
+  parsePastedCrewLines,
+  type CrewLedgerSlot
+} from './crewLedgerUtils';
 import { PermitChecklistModal } from './PermitChecklistModal';
 import { SectionCard } from '../../shared/components/SectionCard';
 import { AttachmentManager } from '../../shared/components/AttachmentManager';
@@ -540,7 +550,7 @@ interface PermitCreateModuleProps {
   onNavigateModule?: (moduleId: string) => void;
 }
 
-export type TabKey = 'work' | 'general' | 'procedure' | 'workers' | 'ppe' | 'hazards' | 'gas-isolation' | 'payload';
+export type TabKey = 'work' | 'general' | 'procedure' | 'ppe' | 'workers' | 'gas-isolation' | 'payload';
 
 // Structured target metadata for any blocking validation error
 export interface ValidationTarget {
@@ -566,13 +576,12 @@ export function getValidationTarget(
       work: { num: 1, name: 'Step 1: Work Selection' },
       general: { num: 2, name: 'Step 2: General Details' },
       procedure: { num: 3, name: 'Step 3: Client Procedure' },
-      workers: { num: 4, name: 'Step 4: Crew Muster' },
-      ppe: { num: 5, name: 'Step 5: PPE & Safety' },
-      hazards: { num: 6, name: 'Step 6: Hazards & 5x5 Risk' },
-      'gas-isolation': { num: 7, name: 'Step 7: Isolation Plan' },
-      payload: { num: 8, name: 'Step 8: Review & Submit' }
+      ppe: { num: 4, name: 'Step 4: PPE & Safety' },
+      workers: { num: 5, name: 'Step 5: Crew Muster' },
+      'gas-isolation': { num: 6, name: 'Step 6: Isolation Plan' },
+      payload: { num: 7, name: 'Step 7: Review & Submit' }
     };
-    const s = stepMap[suggestedTab] || { num: 5, name: 'Step 5: PPE & Safety' };
+    const s = stepMap[suggestedTab] || { num: 4, name: 'Step 4: PPE & Safety' };
     let fieldLabel = 'Required Permit Field';
     if (suggestedFieldId.startsWith('checklist-cat-') || suggestedFieldId.startsWith('checklist-btn-')) {
       const catCode = suggestedFieldId.replace(/^checklist-(cat|btn)-/, '');
@@ -1020,8 +1029,8 @@ export function getValidationTarget(
   if (m.includes('crew') || m.includes('worker') || m.includes('Crew Muster') || m.includes('PersonsQty') || m.includes('_Worker')) {
     return {
       tab: 'workers',
-      stepNumber: 4,
-      stepName: 'Step 4: Crew Muster',
+      stepNumber: 5,
+      stepName: 'Step 5: Crew Muster',
       fieldId: 'field-worker-name',
       fieldLabel: 'Crew Member Name & ID',
       advice: 'For any crew members added, complete their details and ensure the crew quantity matches the worker list.'
@@ -1032,31 +1041,31 @@ export function getValidationTarget(
   if (m.includes('custom safety check') || m.includes('field-custom-safety-checks')) {
     return {
       tab: 'ppe',
-      stepNumber: 5,
-      stepName: 'Step 5: PPE & Safety',
+      stepNumber: 4,
+      stepName: 'Step 4: PPE & Safety',
       fieldId: 'field-custom-safety-checks',
       fieldLabel: 'Custom Safety Inspection Checks (_Safety)',
-      advice: 'Select YES, NO, or NA for every custom safety inspection check in Step 5.'
+      advice: 'Select YES, NO, or NA for every custom safety inspection check in Step 4.'
     };
   }
 
   if (m.includes('ppe') || m.includes('PPE') || m.includes('protective') || m.includes('_PPE')) {
     return {
       tab: 'ppe',
-      stepNumber: 5,
-      stepName: 'Step 5: PPE & Safety',
+      stepNumber: 4,
+      stepName: 'Step 4: PPE & Safety',
       fieldId: 'field-ppe-code',
       fieldLabel: 'PPE Declaration',
       advice: 'Declare the personal protective equipment required for the job.'
     };
   }
 
-  // 8. Hazards & Risk
+  // 8. Hazards & Risk (embedded in Step 3: Client Procedure below Section D)
   if (m.includes('hazard') || m.includes('control') || m.includes('_HazardControl')) {
     return {
-      tab: 'hazards',
-      stepNumber: 6,
-      stepName: 'Step 6: Hazards & 5x5 Risk',
+      tab: 'procedure',
+      stepNumber: 3,
+      stepName: 'Step 3: Client Procedure',
       fieldId: 'field-hazard-desc',
       fieldLabel: 'Work Hazards & Controls',
       advice: 'Optionally add hazard descriptions and corresponding risk control measures.'
@@ -1067,8 +1076,8 @@ export function getValidationTarget(
   if (m.includes('isolation certificates') || m.includes('isolation module') || m.includes('_Isolation')) {
     return {
       tab: 'gas-isolation',
-      stepNumber: 7,
-      stepName: 'Step 7: Isolation Plan',
+      stepNumber: 6,
+      stepName: 'Step 6: Isolation Plan',
       fieldId: 'field-isolation-no',
       fieldLabel: 'Isolation Certificate',
       advice: 'Review isolation points and certificate requirements in the isolation workflow.'
@@ -1081,11 +1090,10 @@ export function getValidationTarget(
       work: { num: 1, name: 'Step 1: Work Selection' },
       general: { num: 2, name: 'Step 2: General Details' },
       procedure: { num: 3, name: 'Step 3: Client Procedure' },
-      workers: { num: 4, name: 'Step 4: Crew Muster' },
-      ppe: { num: 5, name: 'Step 5: PPE & Safety' },
-      hazards: { num: 6, name: 'Step 6: Hazards & 5x5 Risk' },
-      'gas-isolation': { num: 7, name: 'Step 7: Isolation Plan' },
-      payload: { num: 8, name: 'Step 8: Review & Submit' }
+      ppe: { num: 4, name: 'Step 4: PPE & Safety' },
+      workers: { num: 5, name: 'Step 5: Crew Muster' },
+      'gas-isolation': { num: 6, name: 'Step 6: Isolation Plan' },
+      payload: { num: 7, name: 'Step 7: Review & Submit' }
     };
     const s = stepMap[suggestedTab] || { num: 2, name: 'Step 2: General Details' };
     return {
@@ -1440,18 +1448,24 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [gasTestFreqHr, setGasTestFreqHr] = useState<string>('2');
   const [creatorComment, setCreatorComment] = useState<string>('');
 
-  // Pre-populate form when revising a rejected permit
+  const isRevisionMode = Boolean(revisionPermit?.Permit_No?.trim());
+  const isTemplateCopy = Boolean(revisionPermit && !revisionPermit.Permit_No?.trim());
+
+  // Pre-populate form when revising a rejected permit or loading a permit as template
   useEffect(() => {
     if (!revisionPermit) return;
 
+    const isRev = Boolean(revisionPermit.Permit_No?.trim());
     const isBlankRevision =
       revisionPermit.IsBlank === 'X' ||
       revisionPermit.Aufnr?.trim().toUpperCase() === BLANK_PERMIT_AUFNR ||
       (!revisionPermit.Aufnr?.trim() && !revisionPermit.Qmnum?.trim());
     const hasPmRef = !isBlankRevision;
     setIsBlankPermit(isBlankRevision);
-    if (revisionPermit.IsTemplate === 'X') {
+    if (isRev && revisionPermit.IsTemplate === 'X') {
       setIsTemplate(true);
+    } else if (!isRev) {
+      setIsTemplate(false);
     }
 
     if (revisionPermit.PermitType) setPermitType(revisionPermit.PermitType);
@@ -1482,12 +1496,33 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     if (revisionPermit.SupvPhone) setSupvPhone(revisionPermit.SupvPhone);
     if (revisionPermit.SafetyOfficer) setSafetyOfficer(revisionPermit.SafetyOfficer);
     if (revisionPermit.Shift) setShift(revisionPermit.Shift);
-    if (revisionPermit.ValidFromD) setValidFromD(revisionPermit.ValidFromD);
-    if (revisionPermit.ValidFromT) setValidFromT(revisionPermit.ValidFromT);
-    if (revisionPermit.ValidToD) setValidToD(revisionPermit.ValidToD);
-    if (revisionPermit.ValidToT) setValidToT(revisionPermit.ValidToT);
+    if (isRev) {
+      if (revisionPermit.ValidFromD) setValidFromD(revisionPermit.ValidFromD);
+      if (revisionPermit.ValidFromT) setValidFromT(revisionPermit.ValidFromT);
+      if (revisionPermit.ValidToD) setValidToD(revisionPermit.ValidToD);
+      if (revisionPermit.ValidToT) setValidToT(revisionPermit.ValidToT);
+      if (revisionPermit.CreatorComment) setCreatorComment(revisionPermit.CreatorComment);
+    } else {
+      const endMs =
+        revisionPermit.ValidToD && revisionPermit.ValidToT
+          ? new Date(`${revisionPermit.ValidToD}T${revisionPermit.ValidToT.slice(0, 5)}:00+05:30`).getTime()
+          : NaN;
+      if (Number.isFinite(endMs) && endMs > Date.now()) {
+        if (revisionPermit.ValidFromD) setValidFromD(revisionPermit.ValidFromD);
+        if (revisionPermit.ValidFromT) setValidFromT(revisionPermit.ValidFromT);
+        if (revisionPermit.ValidToD) setValidToD(revisionPermit.ValidToD);
+        if (revisionPermit.ValidToT) setValidToT(revisionPermit.ValidToT);
+      } else {
+        setValidFromD('');
+        setValidFromT('');
+        setValidToD('');
+        setValidToT('');
+      }
+      setCreatorComment('');
+      setIsolationNo('');
+      setIsolationRefType('');
+    }
     if (revisionPermit.GasTestFreqHr) setGasTestFreqHr(revisionPermit.GasTestFreqHr);
-    if (revisionPermit.CreatorComment) setCreatorComment(revisionPermit.CreatorComment);
     if (isBlankRevision) {
       const defaults = getBlankPermitDefaultPrerequisites();
       setIsolationRequired((revisionPermit.IsolationRequired as Requirement) || defaults.isolationRequired);
@@ -1680,7 +1715,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setValidToT(`${endH}:${endMin}:00`);
   };
 
-  const [presetTargetDay, setPresetTargetDay] = useState<'TODAY' | 'TOMORROW'>('TOMORROW');
+  const [presetTargetDay, setPresetTargetDay] = useState<'TODAY' | 'TOMORROW'>('TODAY');
 
   // Helper preset: Tomorrow General Shift Start Time (09:00 IST)
   const handleSetStartTomorrowGeneral = () => {
@@ -1789,6 +1824,20 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
   // Child Collections State
   const [workers, setWorkers] = useState<WorkerRecord[]>([]);
+  const [crewSlots, setCrewSlots] = useState<CrewLedgerSlot[]>(() =>
+    buildCrewLedgerSlots([], 'EMP', 'G', CREW_LEDGER_ROW_COUNT)
+  );
+  const skipNextSlotsSyncRef = React.useRef<boolean>(false);
+  const [showCrewPasteBox, setShowCrewPasteBox] = useState<boolean>(false);
+  const [crewPasteText, setCrewPasteText] = useState<string>('');
+
+  useEffect(() => {
+    if (skipNextSlotsSyncRef.current) {
+      skipNextSlotsSyncRef.current = false;
+      return;
+    }
+    setCrewSlots(buildCrewLedgerSlots(workers, execAgency || 'EMP', shift || 'G', CREW_LEDGER_ROW_COUNT));
+  }, [workers]);
   const [ppeItems, setPpeItems] = useState<PPERecord[]>([]);
   const [safetyChecklist, setSafetyChecklist] = useState<SafetyRecord[]>([]);
   const [hazards, setHazards] = useState<HazardControlRecord[]>([]);
@@ -1813,22 +1862,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [newPpeDescription, setNewPpeDescription] = useState('');
   const [newSafetyCode, setNewSafetyCode] = useState('');
   const [newSafetyDescription, setNewSafetyDescription] = useState('');
-  const [newWorkerName, setNewWorkerName] = useState('');
-  const [newWorkerPhone, setNewWorkerPhone] = useState('');
-  const [workerPhoneTouched, setWorkerPhoneTouched] = useState<boolean>(false);
-  const [newWorkerType, setNewWorkerType] = useState<'EMP' | 'CONT'>('EMP');
-  const [newWorkerEmpId, setNewWorkerEmpId] = useState('');
-  const [newWorkerContractorName, setNewWorkerContractorName] = useState('');
 
   // Live Phone Number Validations (10-15 digits, standard mobile)
   const supvPhoneValidation = useMemo(
     () => validatePhoneNumber(supvPhone, false),
     [supvPhone]
-  );
-
-  const workerPhoneValidation = useMemo(
-    () => validatePhoneNumber(newWorkerPhone, false),
-    [newWorkerPhone]
   );
 
   // Apply a reusable permit template to fast-populate fields across wizard steps
@@ -2114,6 +2152,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [ppeCatalog, setPpeCatalog] = useState<SapConfigRecord[]>([]);
   const [workerTypeOptions, setWorkerTypeOptions] = useState<SapConfigRecord[]>([]);
   const [isPpeHelpOpen, setIsPpeHelpOpen] = useState(false);
+  const [showWorkflowGuide, setShowWorkflowGuide] = useState(false);
 
   // Filtered sub working plants mapped to selected execution department via Parent_Code
   const filteredPlantOptions = useMemo(() => {
@@ -2184,15 +2223,16 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
     setNewIsoDescription(defaultDesc);
     setNewIsoRemarks(defaultRemarks);
+    const defaultIsolType = isolationTypes[0]?.Config_Code || 'ELEC';
     setNewIsoPoints([
       {
         ReferenceType: refType,
         ReferenceId: refId,
         IsolationPoint: defaultPoint,
-        IsolType: isolationTypes[0]?.Config_Code || 'ELEC',
+        IsolType: defaultIsolType,
         IsolMethod: isolMethods[0]?.Config_Code || 'CB_RIRO',
         IsolatedState: isolatedStates.find(s => s.Config_Code === 'LOCKED')?.Config_Code || isolatedStates[0]?.Config_Code || 'LOCKED',
-        LockTagNo: 'LT-01',
+        LockTagNo: isLockTagRequiredForIsolType(defaultIsolType) ? 'LT-01' : '',
         Remarks: ''
       }
     ]);
@@ -2207,16 +2247,17 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       tplnr,
       workCenterDesc: currentWorkCenterDesc
     });
+    const nextIsolType = isolationTypes[0]?.Config_Code || 'ELEC';
     setNewIsoPoints((prev) => [
       ...prev,
       {
         ReferenceType: refType,
         ReferenceId: refId,
         IsolationPoint: `POINT-0${nextIdx}`,
-        IsolType: isolationTypes[0]?.Config_Code || 'ELEC',
+        IsolType: nextIsolType,
         IsolMethod: isolMethods[0]?.Config_Code || 'CB_RIRO',
         IsolatedState: isolatedStates.find(s => s.Config_Code === 'LOCKED')?.Config_Code || isolatedStates[0]?.Config_Code || 'LOCKED',
-        LockTagNo: `LT-0${nextIdx}`,
+        LockTagNo: isLockTagRequiredForIsolType(nextIsolType) ? `LT-0${nextIdx}` : '',
         Remarks: ''
       }
     ]);
@@ -2267,10 +2308,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         toast.warning(`Please provide Isolation Point name and Reference ID for point #${i + 1}.`, { title: 'Point Incomplete' });
         return;
       }
-      if (!pt.LockTagNo.trim()) {
-        toast.warning(`Please enter Danger Lock / Tag No for point #${i + 1}.`, { title: 'Lock Tag Missing' });
-        return;
-      }
+    }
+    const lockTagError = validateIsolationPointsLockTags(newIsoPoints);
+    if (lockTagError) {
+      toast.warning(lockTagError, { title: 'Lock Tag Missing' });
+      return;
     }
 
     setIsCreatingIso(true);
@@ -2502,7 +2544,9 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const handleRestoreDraft = () => {
     const draft = getSavedDraft();
     if (!draft) return;
-    if (draft.activeTab) setActiveTab(draft.activeTab);
+    if (draft.activeTab) {
+      setActiveTab((draft.activeTab as string) === 'hazards' ? 'procedure' : draft.activeTab);
+    }
     if (draft.workSelection) setWorkSelection(draft.workSelection);
     if (typeof draft.isBlankPermit === 'boolean') setIsBlankPermit(draft.isBlankPermit);
     if (typeof draft.isTemplate === 'boolean') setIsTemplate(draft.isTemplate);
@@ -3437,14 +3481,75 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           };
         }
       }
+      // 8. Auto-commit pending inline hazard/control if filled in Step 3 (5x5 Risk Matrix below Section D)
+      if (newHazardDesc.trim() && newControlDesc.trim()) {
+        const cellDef = getRiskMatrixCell(selectedMatrixCell.c, selectedMatrixCell.l);
+        const code = newHazardCode || 'GEN';
+        const cCode = newControlCode || `${code}01`;
+        const autoH: HazardControlRecord = {
+          PermitNo: permitNo,
+          ItemNo: String(hazards.length + 1),
+          HazardCode: code,
+          HazardDesc: newHazardDesc.toUpperCase(),
+          RiskLevel: cellDef.sapRiskLevel,
+          ControlCode: cCode,
+          ControlDesc: newControlDesc,
+          ControlStatus: 'OPEN',
+          ResponsibleUser: user?.id || personResp,
+          VerifiedBy: '',
+          VerifiedAt: null,
+          Remarks: `[5x5 S=${selectedMatrixCell.c}, L=${selectedMatrixCell.l}, Score=${cellDef.score}: ${cellDef.riskLabel.toUpperCase()}] CONTROL VERIFICATION`
+        };
+        setHazards((prev) => [...prev, autoH]);
+        setNewHazardDesc('');
+        setNewControlDesc('');
+        setNewHazardCode('');
+        setNewControlCode('');
+      }
+    }
+    if (tab === 'workers') {
+      for (const slot of crewSlots) {
+        const hasName = slot.WorkerName.trim().length > 0;
+        const hasOtherData =
+          slot.PhoneNo.trim().length > 0 ||
+          slot.EmpId.trim().length > 0 ||
+          slot.ContractorName.trim().length > 0;
+        if (!hasName && hasOtherData) {
+          return {
+            valid: false,
+            message: `Row #${slot.slotNo}: Enter Worker Full Name or clear the row.`,
+            fieldId: `field-worker-name-${slot.slotNo}`,
+            targetTab: 'workers'
+          };
+        }
+        if (hasName && slot.PhoneNo.trim()) {
+          const phoneCheck = validatePhoneNumber(slot.PhoneNo, false);
+          if (!phoneCheck.isValid) {
+            return {
+              valid: false,
+              message: `Row #${slot.slotNo} (${slot.WorkerName}): ${phoneCheck.error}`,
+              fieldId: `field-worker-phone-${slot.slotNo}`,
+              targetTab: 'workers'
+            };
+          }
+        }
+        if (hasName && slot.WorkerTypeCode === 'CONT' && !slot.ContractorName.trim()) {
+          return {
+            valid: false,
+            message: `Row #${slot.slotNo} (${slot.WorkerName}): Contractor Company is mandatory for CONT workers.`,
+            fieldId: `field-worker-id-${slot.slotNo}`,
+            targetTab: 'workers'
+          };
+        }
+      }
     }
     if (tab === 'ppe') {
-      if (newPpeCode.trim() && newPpeDescription.trim()) {
+      if (newPpeDescription.trim()) {
         const nextNo = String(ppeItems.length + 1);
         const autoPpe: PPERecord = {
           PermitNo: '',
           ItemNo: nextNo,
-          PpeCode: newPpeCode.trim(),
+          PpeCode: newPpeCode.trim().toUpperCase() || 'OTHER',
           PpeDesc: newPpeDescription.trim(),
           IsRequired: 'Y',
           IsAvailable: 'N',
@@ -3518,34 +3623,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         };
       }
     }
-    if (tab === 'hazards') {
-      if (newHazardDesc.trim() && newControlDesc.trim()) {
-        const cellDef = getRiskMatrixCell(selectedMatrixCell.c, selectedMatrixCell.l);
-        const code = newHazardCode || 'GEN';
-        const cCode = newControlCode || `${code}01`;
-        const autoH: HazardControlRecord = {
-          PermitNo: permitNo,
-          ItemNo: String(hazards.length + 1),
-          HazardCode: code,
-          HazardDesc: newHazardDesc.toUpperCase(),
-          RiskLevel: cellDef.sapRiskLevel,
-          ControlCode: cCode,
-          ControlDesc: newControlDesc,
-          ControlStatus: 'OPEN',
-          ResponsibleUser: user?.id || personResp,
-          VerifiedBy: '',
-          VerifiedAt: null,
-          Remarks: `[5x5 S=${selectedMatrixCell.c}, L=${selectedMatrixCell.l}, Score=${cellDef.score}: ${cellDef.riskLabel.toUpperCase()}] CONTROL VERIFICATION`
-        };
-        setHazards((prev) => [...prev, autoH]);
-        setNewHazardDesc('');
-        setNewControlDesc('');
-        setNewHazardCode('');
-        setNewControlCode('');
-      }
-      // Hazards is optional; permit creation can proceed without hazards
-      return { valid: true };
-    }
     if (tab === 'gas-isolation') {
       const isIso = isolationRequired === 'X' || isolationRequired === 'Y';
       if (isIso && !isolationNo.trim()) {
@@ -3570,7 +3647,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   };
 
   const handleNextStep = () => {
-    const tabs: TabKey[] = ['work', 'general', 'procedure', 'workers', 'ppe', 'hazards', 'gas-isolation', 'payload'];
+    const tabs: TabKey[] = ['work', 'general', 'procedure', 'ppe', 'workers', 'gas-isolation', 'payload'];
     const currentIndex = tabs.indexOf(activeTab);
     const validation = validateTab(activeTab);
     if (!validation.valid && validation.message) {
@@ -3586,7 +3663,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   };
 
   const handleTabSelect = (targetKey: TabKey) => {
-    const tabs: TabKey[] = ['work', 'general', 'procedure', 'workers', 'ppe', 'hazards', 'gas-isolation', 'payload'];
+    const tabs: TabKey[] = ['work', 'general', 'procedure', 'ppe', 'workers', 'gas-isolation', 'payload'];
     const targetIndex = tabs.indexOf(targetKey);
     const currentIndex = tabs.indexOf(activeTab);
 
@@ -3607,73 +3684,75 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setActiveTab(targetKey);
   };
 
-  // 7. Add Worker Handler
-  const handleAddWorker = () => {
-    if (!newWorkerName.trim()) {
-      const msg = 'Worker Full Name is mandatory.';
-      toast.warning(msg, { title: 'Mandatory Field Missing' });
-      setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-worker-name', 'workers');
+  const handleUpdateCrewSlot = (slotIdx: number, patch: Partial<CrewLedgerSlot>) => {
+    setCrewSlots((prev) => {
+      const next = prev.map((s, i) => (i === slotIdx ? { ...s, ...patch } : s));
+      skipNextSlotsSyncRef.current = true;
+      setWorkers(extractWorkersFromSlots(next, shift));
+      return next;
+    });
+  };
+
+  const handleClearCrewSlot = (slotIdx: number) => {
+    setCrewSlots((prev) => {
+      const next = prev.map((s, i) =>
+        i === slotIdx
+          ? {
+              ...s,
+              WorkerName: '',
+              PhoneNo: '',
+              EmpId: '',
+              ContractorId: '',
+              ContractorName: '',
+              Shift: shift || 'G'
+            }
+          : s
+      );
+      skipNextSlotsSyncRef.current = true;
+      setWorkers(extractWorkersFromSlots(next, shift));
+      return next;
+    });
+  };
+
+  const handleApplyAllCrewType = (typeCode: 'EMP' | 'CONT') => {
+    setCrewSlots((prev) => {
+      const next = prev.map((s) => ({ ...s, WorkerTypeCode: typeCode }));
+      skipNextSlotsSyncRef.current = true;
+      setWorkers(extractWorkersFromSlots(next, shift));
+      return next;
+    });
+    toast.info(`Updated all 14 crew rows to ${typeCode}`);
+  };
+
+  const handleClearAllCrewSlots = () => {
+    const empty = buildCrewLedgerSlots([], execAgency || 'EMP', shift || 'G', CREW_LEDGER_ROW_COUNT);
+    skipNextSlotsSyncRef.current = true;
+    setCrewSlots(empty);
+    setWorkers([]);
+    toast.info('Cleared all 14 crew ledger rows.');
+  };
+
+  const handleApplyCrewPaste = () => {
+    const parsed = parsePastedCrewLines(crewPasteText, execAgency || 'EMP', shift || 'G', crewSlots.length);
+    if (parsed.length === 0) {
+      toast.warning('Paste at least one worker name (one per line).', { title: 'Nothing to Paste' });
       return;
     }
-    if (newWorkerPhone.trim()) {
-      const workerPhoneCheck = validatePhoneNumber(newWorkerPhone, false);
-      if (!workerPhoneCheck.isValid) {
-        setWorkerPhoneTouched(true);
-        const msg = `Worker Phone: ${workerPhoneCheck.error}`;
-        toast.warning(msg, { title: 'Invalid Phone Number' });
-        setNotificationBanner({ type: 'error', message: msg });
-        jumpToField('field-worker-phone', 'workers');
-        return;
+    setCrewSlots((prev) => {
+      const next = prev.map((s) => ({ ...s }));
+      let pasteIdx = 0;
+      for (let i = 0; i < next.length && pasteIdx < parsed.length; i++) {
+        if (!next[i].WorkerName.trim()) {
+          next[i] = { ...next[i], ...parsed[pasteIdx++] };
+        }
       }
-    }
-    if (newWorkerType === 'CONT' && !newWorkerContractorName.trim()) {
-      const msg = 'Contractor Company Name is mandatory for contractor workers.';
-      toast.warning(msg, { title: 'Mandatory Field Missing' });
-      setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-worker-id', 'workers');
-      return;
-    }
-    const nextItemNo = (Math.max(0, ...workers.map(row => Number(row.ItemNo))) + 1).toString();
-    const newWorker: WorkerRecord = {
-      PermitNo: permitNo,
-      ItemNo: nextItemNo,
-      WorkerTypeCode: newWorkerType,
-      WorkerName: newWorkerName.toUpperCase(),
-      PhoneNo: newWorkerPhone.trim(),
-      ContractorId: '',
-      ContractorName: newWorkerType === 'CONT' ? newWorkerContractorName.trim() : '',
-      EmpId: newWorkerType === 'EMP' ? newWorkerEmpId.trim() : '',
-      Shift: shift
-    };
-
-    setWorkers([...workers, newWorker]);
-    setPersonsQty(workers.length + 1);
-    setNewWorkerName('');
-    setNewWorkerPhone('');
-    setWorkerPhoneTouched(false);
-    setNewWorkerEmpId('');
-    setNewWorkerContractorName('');
-    toast.info(`Added worker ${newWorker.WorkerName} to crew muster.`);
-  };
-
-  const handleRemoveWorker = (itemNo: string) => {
-    setWorkers(workers.filter((w) => w.ItemNo !== itemNo));
-    setPersonsQty((prev) => Math.max(0, prev - 1));
-  };
-
-  const handleRemovePpe = (indexToRemove: number) => {
-    const removed = ppeItems[indexToRemove];
-    setPpeItems((prev) =>
-      prev
-        .filter((_, idx) => idx !== indexToRemove)
-        .map((item, idx) => ({ ...item, ItemNo: String(idx + 1) }))
-    );
-    if (removed) {
-      toast.info(`Removed PPE: ${removed.PpeCode}${removed.PpeDesc ? ` - ${removed.PpeDesc}` : ''}`, {
-        title: 'PPE Removed'
-      });
-    }
+      skipNextSlotsSyncRef.current = true;
+      setWorkers(extractWorkersFromSlots(next, shift));
+      return next;
+    });
+    setCrewPasteText('');
+    setShowCrewPasteBox(false);
+    toast.success(`Populated ${parsed.length} crew row(s) into the ledger.`);
   };
 
   // 8. Add Hazard Control Handler
@@ -3682,14 +3761,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       const msg = 'Hazard Description is required to add a hazard measure.';
       toast.warning(msg, { title: 'Required Field Missing' });
       setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-hazard-desc', 'hazards');
+      jumpToField('field-hazard-desc', 'procedure');
       return;
     }
     if (!newControlDesc.trim()) {
       const msg = 'Control Description is required to add a hazard measure.';
       toast.warning(msg, { title: 'Required Field Missing' });
       setNotificationBanner({ type: 'error', message: msg });
-      jumpToField('field-control-desc', 'hazards');
+      jumpToField('field-control-desc', 'procedure');
       return;
     }
     const nextItemNo = (Math.max(0, ...hazards.map(row => Number(row.ItemNo))) + 1).toString();
@@ -3932,7 +4011,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         target: getValidationTarget('Select a real SAP order or notification.', 'field-work-selection', 'work')
       };
     }
-    const tabsToValidate: TabKey[] = ['general', 'procedure', 'workers', 'ppe', 'hazards', 'gas-isolation'];
+    const tabsToValidate: TabKey[] = ['general', 'procedure', 'ppe', 'workers', 'gas-isolation'];
     for (const stepKey of tabsToValidate) {
       const result = validateTab(stepKey);
       if (!result.valid && result.message) {
@@ -4002,7 +4081,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     }
 
     // Sequentially validate all steps to catch any missing mandatory fields and auto-jump
-    const tabsToValidate: TabKey[] = ['general', 'procedure', 'workers', 'ppe', 'hazards', 'gas-isolation'];
+    const tabsToValidate: TabKey[] = ['general', 'procedure', 'ppe', 'workers', 'gas-isolation'];
     for (const stepKey of tabsToValidate) {
       const result = validateTab(stepKey);
       if (!result.valid && result.message) {
@@ -4028,8 +4107,8 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setIsSubmitting(true);
     setNotificationBanner(null);
 
-    // If revising a rejected permit, update changed fields and execute .Resubmit bound action
-    if (revisionPermit) {
+    // If revising an existing rejected permit (non-empty Permit_No), update changed fields and execute .Resubmit
+    if (isRevisionMode && revisionPermit) {
       try {
         const updates: Partial<PermitInfoRecord> = {
           JobDesc: jobDesc,
@@ -4236,7 +4315,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   };
 
   const handlePrevStep = () => {
-    const tabs: TabKey[] = ['work', 'general', 'procedure', 'workers', 'ppe', 'hazards', 'gas-isolation', 'payload'];
+    const tabs: TabKey[] = ['work', 'general', 'procedure', 'ppe', 'workers', 'gas-isolation', 'payload'];
     const currentIndex = tabs.indexOf(activeTab);
     if (currentIndex > 0) setActiveTab(tabs[currentIndex - 1]);
   };
@@ -4245,11 +4324,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     { key: 'work', label: '1. Work Selection', shortLabel: 'Work Source', icon: 'construction' },
     { key: 'general', label: '2. General Details', shortLabel: 'General & PM', icon: 'info', count: workTypeRecords.length > 0 ? workTypeRecords.length : undefined },
     { key: 'procedure', label: '3. Client Procedure', shortLabel: 'Procedure', icon: 'fact_check', count: workTypeRecords.length > 0 ? workTypeRecords.length : undefined },
-    { key: 'workers', label: '4. Crew Muster', shortLabel: 'Crew Ledger', icon: 'group', count: workers.length },
-    { key: 'ppe', label: '5. PPE & Safety', shortLabel: 'PPE & Safety', icon: 'security', count: ppeItems.length },
-    { key: 'hazards', label: '6. Hazards & 5x5 Risk', shortLabel: '5×5 Risk Matrix', icon: 'warning', count: hazards.length },
-    { key: 'gas-isolation', label: '7. Isolation Plan', shortLabel: 'Gas & Isolation', icon: 'air', count: isolations.length },
-    { key: 'payload', label: '8. Review & Submit', shortLabel: 'Review & Send', icon: 'verified' }
+    { key: 'ppe', label: '4. PPE & Safety', shortLabel: 'PPE & Safety', icon: 'security', count: ppeItems.length },
+    { key: 'workers', label: '5. Crew Muster', shortLabel: 'Crew Ledger', icon: 'group', count: workers.length },
+    { key: 'gas-isolation', label: '6. Isolation Plan', shortLabel: 'Gas & Isolation', icon: 'air', count: isolations.length },
+    { key: 'payload', label: '7. Review & Submit', shortLabel: 'Review & Send', icon: 'verified' }
   ];
 
   if (submissionResponse) return (
@@ -4353,12 +4431,22 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-mono text-[11px] text-slate-400">PTW /</span>
                 <h1 className="font-display font-bold text-sm sm:text-base text-slate-900 leading-tight">
-                  {revisionPermit ? `Revise Permit: ${revisionPermit.Permit_No}` : 'Create Permit Request'}
+                  {isRevisionMode && revisionPermit
+                    ? `Revise Permit: ${revisionPermit.Permit_No}`
+                    : 'Create Permit Request'}
                 </h1>
                 <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                  revisionPermit ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-blue-100 text-[#006398] border-blue-200'
+                  isRevisionMode
+                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : isTemplateCopy
+                    ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                    : 'bg-blue-100 text-[#006398] border-blue-200'
                 }`}>
-                  {revisionPermit ? 'Revision Mode (REJT)' : 'SAP Auto-Numbered'}
+                  {isRevisionMode
+                    ? 'Revision Mode (REJT)'
+                    : isTemplateCopy
+                    ? 'From Template · New Permit'
+                    : 'SAP Auto-Numbered'}
                 </span>
                 {lastSaved && (
                   <span className="font-mono text-[10px] font-medium px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
@@ -4370,8 +4458,18 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
             </div>
           </div>
 
-          {/* Right: Work linkage indicator + Progress meter + Header Quick Controls */}
+          {/* Right: Workflow Guide + Work linkage indicator + Progress meter + Header Quick Controls */}
           <div className="flex items-center gap-2 flex-wrap self-end md:self-auto">
+            <button
+              type="button"
+              onClick={() => setShowWorkflowGuide(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 border border-sky-200 hover:border-[#006398]/50 text-[#006398] rounded-xl text-xs font-semibold transition-all shadow-2xs cursor-pointer"
+              title="View read-only workflow & approval matrix by permit type"
+            >
+              <span className="material-symbols-outlined text-[15px]">account_tree</span>
+              <span>Permit Workflow</span>
+            </button>
+
             {workSelection ? (
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-mono">
                 <span className="material-symbols-outlined text-[15px] text-[#006398]">link</span>
@@ -4478,9 +4576,9 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           </div>
         </div>
 
-        {/* Streamlined Horizontal 8-Step Interactive Pipeline Ribbon */}
+        {/* Streamlined Horizontal 7-Step Interactive Pipeline Ribbon */}
         <div className="px-2 py-1.5 bg-slate-50/70 overflow-x-auto">
-          <div className="grid grid-cols-4 lg:grid-cols-8 gap-1.5 min-w-[700px]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 w-full">
             {stepsList.map((st, idx) => {
               const isCurrent = activeTab === st.key;
               const isCompleted = idx < stepsList.findIndex((s) => s.key === activeTab);
@@ -4529,7 +4627,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       </header>
 
       {/* Revision Mode Rejection Reason Banner */}
-      {revisionPermit && (
+      {isRevisionMode && revisionPermit && (
         <div className="mb-3.5 p-4 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/40 to-amber-50 shadow-xs">
           <div className="flex items-start gap-3">
             <span className="material-symbols-outlined text-amber-700 text-2xl mt-0.5">edit_note</span>
@@ -4762,6 +4860,50 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
               onChange={setSitePlan}
               onOpenChecklist={handleOpenChecklistForCategory}
               checklistProgress={checklistProgressMap}
+              afterSectionD={
+                <SectionCard
+                  theme="amber"
+                  sectionTag="5×5 RISK MATRIX"
+                  title="Hazard Controls & Interactive 5×5 Risk Assessment Matrix"
+                  subtitle="Corporate standard 5×5 Risk Assessment Matrix: Evaluate People, Asset, Environment & Reputation consequence ratings against probability frequency."
+                  icon="warning"
+                  badge={
+                    hazards.length === 0 ? (
+                      <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-300">
+                        Optional (0 Added)
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                        {hazards.length} Hazards Identified ✓
+                      </span>
+                    )
+                  }
+                >
+                  <RiskMatrix5x5Section
+                    hazards={hazards}
+                    setHazards={setHazards}
+                    selectedHazardIdx={selectedHazardIdx}
+                    setSelectedHazardIdx={setSelectedHazardIdx}
+                    selectedMatrixCell={selectedMatrixCell}
+                    setSelectedMatrixCell={setSelectedMatrixCell}
+                    newHazardCode={newHazardCode}
+                    setNewHazardCode={setNewHazardCode}
+                    newHazardDesc={newHazardDesc}
+                    setNewHazardDesc={setNewHazardDesc}
+                    newControlCode={newControlCode}
+                    setNewControlCode={setNewControlCode}
+                    newControlDesc={newControlDesc}
+                    setNewControlDesc={setNewControlDesc}
+                    handleAddHazard={handleAddHazard}
+                    onMatrixCellClick={handleMatrixCellClick}
+                    userPersonResp={user?.id || personResp}
+                    permitNo={permitNo}
+                    permitType={permitType}
+                    additionalTypes={sitePlan.additionalTypes || []}
+                    jobDesc={jobDesc}
+                  />
+                </SectionCard>
+              }
             />
           )}
 
@@ -5393,6 +5535,89 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                 className="overflow-visible relative z-30"
               >
                 <div className="space-y-4 text-xs font-sans relative z-30">
+                  {/* Quick Shift Presets for Validity Window matching GFL Shift Definitions */}
+                  <div className="p-2.5 rounded-xl bg-linear-to-r from-amber-50/70 via-slate-50 to-indigo-50/70 border border-amber-200/60 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-1.5 text-slate-700">
+                        <span className="material-symbols-outlined text-[16px] text-amber-600">tune</span>
+                        <span className="font-mono text-[11px] font-bold uppercase tracking-wider">Shift Presets (Validity Window)</span>
+                        <span className="text-[10px] text-slate-500 hidden sm:inline">— 1-click apply start & expiry</span>
+                      </div>
+                      {/* Today / Tomorrow Target Toggle */}
+                      <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200 shadow-2xs text-[10px] font-bold">
+                        <span className="px-1.5 text-slate-400 font-normal">Target:</span>
+                        <button
+                          type="button"
+                          onClick={() => setPresetTargetDay('TODAY')}
+                          className={`px-2 py-0.5 rounded transition ${
+                            presetTargetDay === 'TODAY'
+                              ? 'bg-[#006398] text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          Today
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPresetTargetDay('TOMORROW')}
+                          className={`px-2 py-0.5 rounded transition ${
+                            presetTargetDay === 'TOMORROW'
+                              ? 'bg-[#006398] text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          Tomorrow
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 6 GFL Shift Cards (G, A, B, C, Morning 12h, Evening 12h) × Today / Tomorrow */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                      {GFL_SITE_SHIFTS.map((sDef) => {
+                        const normalizedActiveShift = normalizeSapShiftCode(shift);
+                        const isSelected =
+                          normalizedActiveShift === sDef.sapCode ||
+                          (Boolean(validFromT?.startsWith(sDef.validFromT.slice(0, 5))) &&
+                            Boolean(validToT?.startsWith(sDef.initialValidToT.slice(0, 5))));
+                        return (
+                          <button
+                            key={sDef.key}
+                            type="button"
+                            onClick={() => handleApplyShiftPreset(sDef.key)}
+                            className={`p-2 rounded-lg border text-left transition flex flex-col justify-between group hover:shadow-sm cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#006398]/10 border-[#006398] ring-2 ring-[#006398]/25'
+                                : 'bg-white border-slate-200 hover:border-[#006398]/50 hover:bg-sky-50/40'
+                            }`}
+                            title={`Apply ${sDef.label} (${presetTargetDay === 'TOMORROW' ? 'Tomorrow' : 'Today'} ${sDef.validFromT.slice(0, 5)} to ${sDef.initialValidToT.slice(0, 5)}${sDef.crossesMidnight ? ' next day' : ''})`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-bold text-[11px] text-slate-900 truncate">
+                                {sDef.shortLabel}
+                              </span>
+                              <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                                {sDef.key === 'MORNING' ? '12h' : sDef.key === 'EVENING_EXT' ? '12h' : '8h'}
+                              </span>
+                            </div>
+                            <div className="mt-1 font-mono text-[10px] font-semibold text-[#006398]">
+                              {sDef.windowLabel}
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-between text-[9px] text-slate-500 font-mono">
+                              <span>Initial end:</span>
+                              <span className="font-bold text-slate-700">
+                                {sDef.initialValidToT.slice(0, 5)}
+                                {sDef.requiresRenewalForFullShift ? ' (8h cap)' : ''}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-2 text-[10px] text-slate-500 leading-relaxed">
+                      <strong>SOP 3.8 &amp; 3.8.1:</strong> Initial permit validity is capped at <strong>08 Hrs.</strong> from issue time or shift end (whichever is earlier). G-shift (&gt;17:40) and A-shift (&lt;15:45) extend with B-shift sign-off; Cold/Height extend up to <strong>7 days</strong> (daily JSA) and High-Risk up to <strong>24 hrs</strong> (shift-wise).
+                    </p>
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start relative z-40">
                     {/* Execution Agency (3 cols) */}
                     <div className="md:col-span-3">
@@ -5651,10 +5876,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                         readOnly
                         value={workers.length}
                         className="ptw-input font-mono bg-slate-50 text-slate-700 cursor-not-allowed"
-                        title="Automatically calculated from workers mustered in Step 4"
+                        title="Automatically calculated from workers mustered in Step 5"
                       />
                       <span className="text-[10px] text-slate-400 mt-1 block">
-                        Optional at creation. Synced with Crew Muster (Step 4).
+                        Optional at creation. Synced with Crew Muster (Step 5).
                       </span>
                     </div>
                   </div>
@@ -5681,89 +5906,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                 subtitle="Dahej complex site timings (IST). Standard permits are valid for maximum 8 hours or shift boundary."
                 icon="schedule"
               >
-                {/* Quick Shift Presets for Validity Window matching GFL Shift Definitions */}
-                <div className="mb-3.5 p-2.5 rounded-xl bg-linear-to-r from-amber-50/70 via-slate-50 to-indigo-50/70 border border-amber-200/60 shadow-2xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-1.5 text-slate-700">
-                      <span className="material-symbols-outlined text-[16px] text-amber-600">tune</span>
-                      <span className="font-mono text-[11px] font-bold uppercase tracking-wider">Shift Presets (Validity Window)</span>
-                      <span className="text-[10px] text-slate-500 hidden sm:inline">— 1-click apply start & expiry</span>
-                    </div>
-                    {/* Today / Tomorrow Target Toggle */}
-                    <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200 shadow-2xs text-[10px] font-bold">
-                      <span className="px-1.5 text-slate-400 font-normal">Target:</span>
-                      <button
-                        type="button"
-                        onClick={() => setPresetTargetDay('TODAY')}
-                        className={`px-2 py-0.5 rounded transition ${
-                          presetTargetDay === 'TODAY'
-                            ? 'bg-[#006398] text-white shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                        }`}
-                      >
-                        Today
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetTargetDay('TOMORROW')}
-                        className={`px-2 py-0.5 rounded transition ${
-                          presetTargetDay === 'TOMORROW'
-                            ? 'bg-[#006398] text-white shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                        }`}
-                      >
-                        Tomorrow
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 6 GFL Shift Cards (G, A, B, C, Morning 12h, Evening 12h) × Today / Tomorrow */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                    {GFL_SITE_SHIFTS.map((sDef) => {
-                      const normalizedActiveShift = normalizeSapShiftCode(shift);
-                      const isSelected =
-                        normalizedActiveShift === sDef.sapCode ||
-                        (Boolean(validFromT?.startsWith(sDef.validFromT.slice(0, 5))) &&
-                          Boolean(validToT?.startsWith(sDef.initialValidToT.slice(0, 5))));
-                      return (
-                        <button
-                          key={sDef.key}
-                          type="button"
-                          onClick={() => handleApplyShiftPreset(sDef.key)}
-                          className={`p-2 rounded-lg border text-left transition flex flex-col justify-between group hover:shadow-sm cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#006398]/10 border-[#006398] ring-2 ring-[#006398]/25'
-                              : 'bg-white border-slate-200 hover:border-[#006398]/50 hover:bg-sky-50/40'
-                          }`}
-                          title={`Apply ${sDef.label} (${presetTargetDay === 'TOMORROW' ? 'Tomorrow' : 'Today'} ${sDef.validFromT.slice(0, 5)} to ${sDef.initialValidToT.slice(0, 5)}${sDef.crossesMidnight ? ' next day' : ''})`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-[11px] text-slate-900 truncate">
-                              {sDef.shortLabel}
-                            </span>
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-                              {sDef.key === 'MORNING' ? '12h' : sDef.key === 'EVENING_EXT' ? '12h' : '8h'}
-                            </span>
-                          </div>
-                          <div className="mt-1 font-mono text-[10px] font-semibold text-[#006398]">
-                            {sDef.windowLabel}
-                          </div>
-                          <div className="mt-0.5 flex items-center justify-between text-[9px] text-slate-500 font-mono">
-                            <span>Initial end:</span>
-                            <span className="font-bold text-slate-700">
-                              {sDef.initialValidToT.slice(0, 5)}
-                              {sDef.requiresRenewalForFullShift ? ' (8h cap)' : ''}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-2 text-[10px] text-slate-500 leading-relaxed">
-                    <strong>SOP 3.8 &amp; 3.8.1:</strong> Initial permit validity is capped at <strong>08 Hrs.</strong> from issue time or shift end (whichever is earlier). G-shift (&gt;17:40) and A-shift (&lt;15:45) extend with B-shift sign-off; Cold/Height extend up to <strong>7 days</strong> (daily JSA) and High-Risk up to <strong>24 hrs</strong> (shift-wise).
-                  </p>
-                </div>
-
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 font-sans text-xs">
                   {/* Valid From Group (5 cols) */}
                   <div className="md:col-span-5 p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-2">
@@ -5975,8 +6117,8 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                           : isOnlyColdWork
                             ? 'Initial Status: APPR (Approved). Cold Work without additional categories does not require approver sign-off and is pre-authorized synchronously.'
                             : initialPermitStatus(isolationRequired, gasTestRequired) === 'INTD'
-                              ? 'Initial Status: INTD. All required isolation and gas-test approvals must be completed in SAP before CRTD.'
-                              : 'Initial Status: CRTD. No isolation or gas-test approval is requested.'}{' '}
+                              ? 'Initial Status: INTD. Initial gas-test approval must be completed in SAP before CRTD.'
+                              : 'Initial Status: CRTD. Gas testing is not required; permit starts directly in CRTD.'}{' '}
                         {isOnlyColdWork ? 'Directly authorized for field execution.' : 'CRTD does not authorize field work.'}
                       </p>
                     </div>
@@ -6146,14 +6288,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           {activeTab === 'workers' && (
             <SectionCard
               theme="indigo"
-              sectionTag="STEP 4"
+              sectionTag="STEP 5"
               title="Authorized Worker & Contractor Crew Ledger"
               subtitle="Register all company personnel and vendor contractors executing work under this permit."
               icon="group"
               badge={
                 workers.length === 0 ? (
-                  <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                    Required * (Min 1 Crew Member)
+                  <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                    Optional (0 Registered)
                   </span>
                 ) : (
                   <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-bold bg-indigo-100 text-indigo-700">
@@ -6162,182 +6304,220 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                 )
               }
             >
-              <div className="space-y-6">
-
-                {/* Workers Table */}
-                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-                  <table className="w-full text-left border-collapse text-xs font-sans">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-mono text-[11px] uppercase">
-                        <th className="py-2.5 px-3">Item #</th>
-                        <th className="py-2.5 px-3">Type</th>
-                        <th className="py-2.5 px-3">Worker Name</th>
-                        <th className="py-2.5 px-3">Phone</th>
-                        <th className="py-2.5 px-3">Employee / Contractor ID</th>
-                        <th className="py-2.5 px-3">Shift</th>
-                        <th className="py-2.5 px-3 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-sans">
-                      {workers.map((worker) => (
-                        <tr key={worker.ItemNo} className="hover:bg-slate-50/60 transition-colors">
-                          <td className="py-2.5 px-3 font-mono text-slate-500">{worker.ItemNo}</td>
-                          <td className="py-2.5 px-3">
-                            <span
-                              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${worker.WorkerTypeCode === 'EMP'
-                                  ? 'bg-blue-100 text-[#006398]'
-                                  : 'bg-amber-100 text-amber-800'
-                                }`}
-                            >
-                              {worker.WorkerTypeCode}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 font-bold text-slate-800">{worker.WorkerName}</td>
-                          <td className="py-2.5 px-3 font-mono text-slate-600">{worker.PhoneNo || '—'}</td>
-                          <td className="py-2.5 px-3 font-mono text-slate-600">
-                            {worker.WorkerTypeCode === 'EMP'
-                              ? (worker.EmpId || '—')
-                              : worker.ContractorId
-                              ? `${worker.ContractorName} (${worker.ContractorId})`
-                              : (worker.ContractorName || '—')}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-slate-600">{worker.Shift}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => handleRemoveWorker(worker.ItemNo)}
-                              className="text-rose-600 hover:text-rose-800 font-mono text-xs"
-                              title="Remove Worker"
-                            >
-                              Remove
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Add Worker Inline Strip */}
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
-                  <span className="block font-mono text-xs font-bold text-slate-800 uppercase mb-3">
-                    Add Worker to Ledger
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 text-xs font-sans">
-                    <div>
-                      <label className="block text-slate-600 font-semibold mb-1">
-                        Worker Type <span className="text-red-500 font-bold">*</span>
-                      </label>
-                      <select
-                        value={newWorkerType}
-                        onChange={(e) => setNewWorkerType(e.target.value as any)}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-xs"
-                      >
-                        {(workerTypeOptions.length > 0
-                          ? workerTypeOptions
-                          : [
-                            { Config_Code: 'EMP', Config_Desc: 'EMPLOYEE' },
-                            { Config_Code: 'CONT', Config_Desc: 'CONTRACTOR' },
-                          ]
-                        ).map((wt) => (
-                          <option key={wt.Config_Code} value={wt.Config_Code}>
-                            {wt.Config_Desc} ({wt.Config_Code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-600 font-semibold mb-1">
-                        Full Name <span className="text-red-500 font-bold">*</span>
-                      </label>
-                      <input
-                        id="field-worker-name"
-                        type="text"
-                        value={newWorkerName}
-                        onChange={(e) => setNewWorkerName(e.target.value)}
-                        placeholder="e.g. JOHN DOE"
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs uppercase"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block text-slate-600 font-semibold text-xs">
-                          Phone Number <span className="text-slate-400 font-normal">(Optional)</span>
-                        </label>
-                        <span
-                          className={`text-[9px] font-mono px-1 py-0.2 rounded border transition-colors ${newWorkerPhone.trim().length > 0 && workerPhoneValidation.isValid
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300 font-bold'
-                              : newWorkerPhone.trim().length > 0
-                                ? 'bg-amber-50 text-amber-800 border-amber-300 font-medium'
-                                : 'bg-slate-100 text-slate-500 border-slate-200'
-                            }`}
-                        >
-                          {newWorkerPhone.trim().length > 0 && workerPhoneValidation.isValid
-                            ? '✓ 10 digits'
-                            : newWorkerPhone.trim()
-                              ? `${workerPhoneValidation.digitCount}/10`
-                              : 'Optional'}
-                        </span>
-                      </div>
-                      <input
-                        id="field-worker-phone"
-                        type="tel"
-                        maxLength={20}
-                        value={newWorkerPhone}
-                        onChange={(e) => {
-                          const sanitized = sanitizePhoneNumber(e.target.value, 20);
-                          setNewWorkerPhone(sanitized);
-                        }}
-                        onBlur={() => setWorkerPhoneTouched(true)}
-                        placeholder="9876543210 (optional)"
-                        className={`w-full px-2.5 py-1.5 bg-white border rounded-lg font-mono text-xs transition-colors ${workerPhoneTouched && newWorkerPhone.trim().length > 0 && !workerPhoneValidation.isValid
-                            ? 'border-rose-400 bg-rose-50/20'
-                            : newWorkerPhone.trim().length > 0 && workerPhoneValidation.isValid
-                              ? 'border-emerald-400'
-                              : 'border-slate-300'
-                          }`}
-                      />
-                      {workerPhoneTouched && newWorkerPhone.trim().length > 0 && !workerPhoneValidation.isValid && workerPhoneValidation.error && (
-                        <p className="mt-0.5 text-[10px] text-rose-600 font-sans">
-                          {workerPhoneValidation.error}
-                        </p>
-                      )}
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-600 font-semibold mb-1">
-                        {newWorkerType === 'EMP' ? (
-                          <>Employee ID <span className="text-slate-400 font-normal">(Optional)</span></>
-                        ) : (
-                          <>Contractor Co. <span className="text-red-500 font-bold">*</span></>
-                        )}
-                      </label>
-                      <input
-                        id="field-worker-id"
-                        type="text"
-                        value={newWorkerType === 'EMP' ? newWorkerEmpId : newWorkerContractorName}
-                        onChange={(e) =>
-                          newWorkerType === 'EMP'
-                            ? setNewWorkerEmpId(e.target.value)
-                            : setNewWorkerContractorName(e.target.value)
-                        }
-                        placeholder={newWorkerType === 'EMP' ? 'EMP105 (optional)' : 'ABC INFRA'}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs uppercase"
-                      />
-                    </div>
-
-                    <div className="flex items-end">
+              <div className="space-y-4">
+                {/* 14-Row Crew Ledger Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold text-slate-800">
+                      14-Row Crew Input Sheet ({workers.length} / {crewSlots.length} Filled)
+                    </span>
+                    <span className="text-[11px] text-slate-500 font-sans">
+                      Enter crew details directly in rows 1–14; blank rows are ignored on submit.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => handleApplyAllCrewType('EMP')}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-sky-50 hover:border-sky-300 text-slate-700 font-bold cursor-pointer"
+                    >
+                      All EMP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyAllCrewType('CONT')}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-amber-50 hover:border-amber-300 text-slate-700 font-bold cursor-pointer"
+                    >
+                      All CONT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCrewPasteBox((v) => !v)}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">content_paste</span>
+                      <span>Paste List</span>
+                    </button>
+                    {workers.length > 0 && (
                       <button
                         type="button"
-                        onClick={handleAddWorker}
-                        className="w-full px-3 py-1.5 bg-[#006398] hover:bg-[#004f7a] text-white rounded-lg font-mono font-bold text-xs flex items-center justify-center gap-1 transition-colors"
+                        onClick={handleClearAllCrewSlots}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 font-bold cursor-pointer"
                       >
-                        <span className="material-symbols-outlined text-[16px]">add</span>
-                        <span>Add Worker</span>
+                        Clear All
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Quick Paste Drawer */}
+                {showCrewPasteBox && (
+                  <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold text-indigo-900 text-[11px] uppercase">
+                        Quick Paste Up to 14 Crew Lines (Name, Phone, ID/Company)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCrewPasteBox(false)}
+                        className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">close</span>
+                      </button>
+                    </div>
+                    <textarea
+                      rows={4}
+                      value={crewPasteText}
+                      onChange={(e) => setCrewPasteText(e.target.value)}
+                      placeholder={'JOHN DOE, 9876543210, EMP101\nRAMESH PATEL, 9876543211, EMP102'}
+                      className="w-full p-2.5 rounded-lg border border-indigo-200 bg-white font-mono text-xs"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleApplyCrewPaste}
+                        className="px-3 py-1.5 rounded-lg bg-[#006398] hover:bg-[#004f7a] text-white font-mono font-bold text-xs cursor-pointer"
+                      >
+                        Populate Empty Rows
                       </button>
                     </div>
                   </div>
+                )}
+
+                {/* 14-Row Editable Crew Ledger Table */}
+                <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-xs">
+                  <table className="w-full min-w-[780px] text-left border-collapse text-xs font-sans">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-mono text-[11px] uppercase">
+                        <th className="py-2.5 px-2.5 w-12 text-center">#</th>
+                        <th className="py-2.5 px-2.5 w-36">Type *</th>
+                        <th className="py-2.5 px-2.5 min-w-[180px]">Full Name *</th>
+                        <th className="py-2.5 px-2.5 w-44">Phone (Optional)</th>
+                        <th className="py-2.5 px-2.5 min-w-[170px]">Employee ID / Contractor Co.</th>
+                        <th className="py-2.5 px-2.5 w-24">Shift</th>
+                        <th className="py-2.5 px-2.5 w-16 text-right">Clear</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-sans">
+                      {crewSlots.map((slot, idx) => {
+                        const phoneCheck = slot.PhoneNo.trim()
+                          ? validatePhoneNumber(slot.PhoneNo, false)
+                          : null;
+                        const isFilled = slot.WorkerName.trim().length > 0;
+                        return (
+                          <tr
+                            key={slot.slotNo}
+                            className={`transition-colors ${
+                              isFilled ? 'bg-indigo-50/25 hover:bg-indigo-50/40' : 'hover:bg-slate-50/60'
+                            }`}
+                          >
+                            <td className="py-1.5 px-2.5 text-center font-mono font-bold text-slate-500">
+                              {slot.slotNo}
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <select
+                                value={slot.WorkerTypeCode}
+                                onChange={(e) =>
+                                  handleUpdateCrewSlot(idx, { WorkerTypeCode: e.target.value })
+                                }
+                                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-xs"
+                              >
+                                {(workerTypeOptions.length > 0
+                                  ? workerTypeOptions
+                                  : [
+                                      { Config_Code: 'EMP', Config_Desc: 'EMPLOYEE' },
+                                      { Config_Code: 'CONT', Config_Desc: 'CONTRACTOR' }
+                                    ]
+                                ).map((wt) => (
+                                  <option key={wt.Config_Code} value={wt.Config_Code}>
+                                    {wt.Config_Code} — {wt.Config_Desc}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                id={idx === 0 ? 'field-worker-name' : `field-worker-name-${slot.slotNo}`}
+                                type="text"
+                                maxLength={64}
+                                value={slot.WorkerName}
+                                onChange={(e) =>
+                                  handleUpdateCrewSlot(idx, { WorkerName: e.target.value.toUpperCase() })
+                                }
+                                placeholder={`Worker ${slot.slotNo} Full Name`}
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs uppercase font-medium"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                id={`field-worker-phone-${slot.slotNo}`}
+                                type="tel"
+                                maxLength={20}
+                                value={slot.PhoneNo}
+                                onChange={(e) =>
+                                  handleUpdateCrewSlot(idx, {
+                                    PhoneNo: sanitizePhoneNumber(e.target.value, 20)
+                                  })
+                                }
+                                placeholder="10-digit mobile"
+                                className={`w-full px-2.5 py-1.5 bg-white border rounded-lg font-mono text-xs ${
+                                  phoneCheck && !phoneCheck.isValid
+                                    ? 'border-rose-400 bg-rose-50/30'
+                                    : phoneCheck && phoneCheck.isValid
+                                    ? 'border-emerald-400'
+                                    : 'border-slate-300'
+                                }`}
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                id={`field-worker-id-${slot.slotNo}`}
+                                type="text"
+                                maxLength={slot.WorkerTypeCode === 'EMP' ? 20 : 64}
+                                value={slot.WorkerTypeCode === 'EMP' ? slot.EmpId : slot.ContractorName}
+                                onChange={(e) =>
+                                  slot.WorkerTypeCode === 'EMP'
+                                    ? handleUpdateCrewSlot(idx, { EmpId: e.target.value.toUpperCase() })
+                                    : handleUpdateCrewSlot(idx, {
+                                        ContractorName: e.target.value.toUpperCase()
+                                      })
+                                }
+                                placeholder={
+                                  slot.WorkerTypeCode === 'EMP'
+                                    ? 'EMP ID (optional)'
+                                    : 'Contractor Co. *'
+                                }
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs uppercase font-mono"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5">
+                              <input
+                                type="text"
+                                maxLength={10}
+                                value={slot.Shift}
+                                onChange={(e) =>
+                                  handleUpdateCrewSlot(idx, { Shift: e.target.value.toUpperCase() })
+                                }
+                                placeholder={shift || 'G'}
+                                className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-xs text-center uppercase"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleClearCrewSlot(idx)}
+                                disabled={!isFilled && !slot.PhoneNo && !slot.EmpId && !slot.ContractorName}
+                                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                                title={`Clear row ${slot.slotNo}`}
+                              >
+                                <span className="material-symbols-outlined text-[16px]">close</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </SectionCard>
@@ -6347,7 +6527,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           {activeTab === 'ppe' && (
             <SectionCard
               theme="blue"
-              sectionTag="STEP 5"
+              sectionTag="STEP 4"
               title="Personal Protective Equipment Matrix & Safety Checks"
               subtitle="Specify required, available, and issued safety equipment for field operations."
               icon="security"
@@ -6364,257 +6544,18 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
               }
             >
               <div className="space-y-6">
-                {/* Add PPE with SAP F4 Value Help & Dropdown */}
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-slate-800 uppercase flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[#006398] text-[18px]">shield</span>
-                      <span>Add Personal Protective Equipment (SAP Config)</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsPpeHelpOpen(true)}
-                      className="px-3 py-1.5 bg-[#006398] hover:bg-[#004f7a] text-white rounded-lg font-mono font-bold text-xs flex items-center gap-1.5 transition-colors shadow-xs"
-                      title="Open SAP PPE Catalog Value Help Modal"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">search</span>
-                      <span>F4 Value Help</span>
-                    </button>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-12 items-end">
-                    {/* Quick Select Dropdown */}
-                    <div className="sm:col-span-5">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Quick Dropdown
-                      </label>
-                      <select
-                        value={newPpeCode}
-                        onChange={(e) => {
-                          const code = e.target.value;
-                          setNewPpeCode(code);
-                          const matched = ppeCatalog.find(p => p.Config_Code === code);
-                          if (matched) setNewPpeDescription(matched.Config_Desc);
-                        }}
-                        className="block w-full border border-slate-300 rounded-lg p-2 text-xs bg-white font-mono truncate"
-                      >
-                        <option value="">-- Select from 28 PPEs --</option>
-                        {ppeCatalog.map((p) => (
-                          <option key={p.Config_Code} value={p.Config_Code}>
-                            [{p.Parent_Code || 'GEN'}] {p.Config_Code} - {p.Config_Desc}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* PPE Code */}
-                    <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        PPE Code *
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="field-ppe-code"
-                          value={newPpeCode}
-                          onChange={(e) => setNewPpeCode(e.target.value.toUpperCase())}
-                          placeholder="e.g. SAFHELM"
-                          maxLength={10}
-                          className="block w-full border border-slate-300 rounded-lg p-2 pr-8 text-xs font-mono uppercase bg-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setIsPpeHelpOpen(true)}
-                          className="absolute right-2 top-2 text-slate-400 hover:text-[#006398]"
-                          title="F4 Search Help"
-                        >
-                          <span className="material-symbols-outlined text-[16px]">search</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* PPE Description */}
-                    <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Description *
-                      </label>
-                      <input
-                        id="field-ppe-desc"
-                        value={newPpeDescription}
-                        onChange={(e) => setNewPpeDescription(e.target.value)}
-                        placeholder="e.g. SAFETY HELMET"
-                        className="block w-full border border-slate-300 rounded-lg p-2 text-xs bg-white"
-                      />
-                    </div>
-
-                    {/* Add Button */}
-                    <div className="sm:col-span-1">
-                      <button
-                        type="button"
-                        id="btn-add-ppe"
-                        className="w-full rounded-lg bg-[#006398] hover:bg-[#004f7a] p-2 text-xs font-mono font-bold text-white transition-colors flex items-center justify-center gap-1 shadow-2xs"
-                        onClick={() => {
-                          if (!newPpeCode.trim()) {
-                            toast.warning('PPE Code is mandatory. Select from dropdown or enter code.', { title: 'Mandatory Field Missing' });
-                            jumpToField('field-ppe-code', 'ppe');
-                            return;
-                          }
-                          if (!newPpeDescription.trim()) {
-                            toast.warning('PPE Description is mandatory.', { title: 'Mandatory Field Missing' });
-                            jumpToField('field-ppe-desc', 'ppe');
-                            return;
-                          }
-                          const code = newPpeCode.trim().toUpperCase();
-                          const desc = newPpeDescription.trim();
-                          if (ppeItems.some((p) => p.PpeCode.trim().toUpperCase() === code)) {
-                            toast.warning(`PPE ${code} is already in the matrix.`, { title: 'Duplicate PPE' });
-                            return;
-                          }
-                          setPpeItems(prev => [
-                            ...prev,
-                            {
-                              PermitNo: '',
-                              ItemNo: String(prev.length + 1),
-                              PpeCode: code,
-                              PpeDesc: desc,
-                              IsRequired: 'Y',
-                              IsAvailable: 'N',
-                              IsIssued: 'N',
-                              CheckedBy: '',
-                              CheckedAt: null,
-                              Remarks: ''
-                            }
-                          ]);
-                          setNewPpeCode('');
-                          setNewPpeDescription('');
-                          toast.success(`Added PPE: ${code} - ${desc}`, { title: 'PPE Added' });
-                        }}
-                        title="Add PPE Requirement"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">add</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-display font-bold text-base text-slate-900">
-                      Personal Protective Equipment Matrix (_PPE)
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Specify required, available, and issued safety equipment for field operations.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPpeItems((prev) =>
-                        prev.map((item) => ({ ...item, IsRequired: 'Y', IsAvailable: 'Y', IsIssued: 'Y' }))
-                      )
-                    }
-                    className="px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-mono font-bold hover:bg-emerald-100"
-                  >
-                    ✓ Confirm All Available & Issued
-                  </button>
-                </div>
-
-                {/* PPE Table */}
-                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-                  <table className="w-full text-left border-collapse text-xs font-sans">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-mono text-[11px] uppercase">
-                        <th className="py-2.5 px-3">Item #</th>
-                        <th className="py-2.5 px-3">PPE Code</th>
-                        <th className="py-2.5 px-3">Description</th>
-                        <th className="py-2.5 px-3 text-center">Required</th>
-                        <th className="py-2.5 px-3 text-center">Available</th>
-                        <th className="py-2.5 px-3 text-center">Issued</th>
-                        <th className="py-2.5 px-3">Remarks</th>
-                        <th className="py-2.5 px-3 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {ppeItems.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="py-8 text-center text-slate-400 text-xs font-mono">
-                            No PPE items selected. Use Quick Dropdown or F4 Value Help above to add required PPEs.
-                          </td>
-                        </tr>
-                      ) : (
-                        ppeItems.map((ppe, idx) => (
-                          <tr key={`${ppe.ItemNo}-${ppe.PpeCode}-${idx}`} className="hover:bg-slate-50/60">
-                            <td className="py-2.5 px-3 font-mono text-slate-500">{ppe.ItemNo}</td>
-                            <td className="py-2.5 px-3 font-mono font-bold text-[#006398]">{ppe.PpeCode}</td>
-                            <td className="py-2.5 px-3 font-semibold text-slate-800">{ppe.PpeDesc}</td>
-                            <td className="py-2.5 px-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={ppe.IsRequired === 'Y'}
-                                onChange={(e) => {
-                                  const checked = e.target.checked ? 'Y' : 'N';
-                                  setPpeItems((prev) =>
-                                    prev.map((p, i) => (i === idx ? { ...p, IsRequired: checked } : p))
-                                  );
-                                }}
-                                className="h-4 w-4 rounded text-[#006398] focus:ring-[#006398]"
-                              />
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={ppe.IsAvailable === 'Y'}
-                                onChange={(e) => {
-                                  const checked = e.target.checked ? 'Y' : 'N';
-                                  setPpeItems((prev) =>
-                                    prev.map((p, i) => (i === idx ? { ...p, IsAvailable: checked } : p))
-                                  );
-                                }}
-                                className="h-4 w-4 rounded text-emerald-600 focus:ring-emerald-500"
-                              />
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={ppe.IsIssued === 'Y'}
-                                onChange={(e) => {
-                                  const checked = e.target.checked ? 'Y' : 'N';
-                                  setPpeItems((prev) =>
-                                    prev.map((p, i) => (i === idx ? { ...p, IsIssued: checked } : p))
-                                  );
-                                }}
-                                className="h-4 w-4 rounded text-[#006398] focus:ring-[#006398]"
-                              />
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <input
-                                type="text"
-                                value={ppe.Remarks}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setPpeItems((prev) =>
-                                    prev.map((p, i) => (i === idx ? { ...p, Remarks: val } : p))
-                                  );
-                                }}
-                                className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                              />
-                            </td>
-                            <td className="py-2.5 px-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleRemovePpe(idx)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-rose-600 hover:text-rose-800 hover:bg-rose-50 font-mono text-xs font-semibold transition-colors cursor-pointer"
-                                title={`Remove ${ppe.PpeCode}`}
-                              >
-                                <span className="material-symbols-outlined text-[15px]">delete</span>
-                                <span>Remove</span>
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                <PpeMatrixCatalogSection
+                  ppeCatalog={ppeCatalog}
+                  ppeItems={ppeItems}
+                  setPpeItems={setPpeItems}
+                  setNewPpeCode={setNewPpeCode}
+                  newPpeDescription={newPpeDescription}
+                  setNewPpeDescription={setNewPpeDescription}
+                  onOpenValueHelp={() => setIsPpeHelpOpen(true)}
+                  onJumpToField={(fieldId, tab) => jumpToField(fieldId, tab)}
+                  onWarning={(msg, title) => toast.warning(msg, { title })}
+                  onSuccess={(msg, title) => toast.success(msg, { title })}
+                />
 
                 {/* Compliance Questionnaires (_CHK) */}
                 <div className="pt-4 border-t border-slate-200 space-y-4">
@@ -6828,57 +6769,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
             </SectionCard>
           )}
 
-          {/* STEP 6: Hazard Controls & Interactive 5x5 Risk Assessment Matrix */}
-          {activeTab === 'hazards' && (
-            <SectionCard
-              theme="amber"
-              sectionTag="STEP 6"
-              title="Hazard Controls & Interactive 5×5 Risk Assessment Matrix"
-              subtitle="Corporate standard 5×5 Risk Assessment Matrix: Evaluate People, Asset, Environment & Reputation consequence ratings against probability frequency."
-              icon="warning"
-              badge={
-                hazards.length === 0 ? (
-                  <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-300">
-                    Optional (0 Added)
-                  </span>
-                ) : (
-                  <span className="px-2.5 py-0.5 rounded-full font-mono text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    {hazards.length} Hazards Identified ✓
-                  </span>
-                )
-              }
-            >
-              <RiskMatrix5x5Section
-                hazards={hazards}
-                setHazards={setHazards}
-                selectedHazardIdx={selectedHazardIdx}
-                setSelectedHazardIdx={setSelectedHazardIdx}
-                selectedMatrixCell={selectedMatrixCell}
-                setSelectedMatrixCell={setSelectedMatrixCell}
-                newHazardCode={newHazardCode}
-                setNewHazardCode={setNewHazardCode}
-                newHazardDesc={newHazardDesc}
-                setNewHazardDesc={setNewHazardDesc}
-                newControlCode={newControlCode}
-                setNewControlCode={setNewControlCode}
-                newControlDesc={newControlDesc}
-                setNewControlDesc={setNewControlDesc}
-                handleAddHazard={handleAddHazard}
-                onMatrixCellClick={handleMatrixCellClick}
-                userPersonResp={user?.id || personResp}
-                permitNo={permitNo}
-                permitType={permitType}
-                additionalTypes={sitePlan.additionalTypes || []}
-                jobDesc={jobDesc}
-              />
-            </SectionCard>
-          )}
-
-          {/* TAB 5: Gas Testing & Isolation */}
+          {/* STEP 6: Gas Testing & Isolation */}
           {activeTab === 'gas-isolation' && (
             <SectionCard
               theme="rose"
-              sectionTag="STEP 7"
+              sectionTag="STEP 6"
               title="Isolation Certificate & Gas Workflow Architecture"
               subtitle="Prerequisite isolation and gas testing workflow guidelines."
               icon="lock"
@@ -6927,7 +6822,13 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                         </div>
                         <div className="p-2 bg-white/80 rounded border border-emerald-100">
                           <span className="text-[10px] text-slate-500 block">Initial Status</span>
-                          <span className="font-mono font-bold text-amber-700">INTD (Initiated)</span>
+                          <span className="font-mono font-bold text-amber-700">
+                            {isOnlyColdWork
+                              ? 'APPR (Approved)'
+                              : initialPermitStatus(isolationRequired, gasTestRequired || 'N') === 'INTD'
+                              ? 'INTD (Initiated)'
+                              : 'CRTD (Created)'}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -6975,7 +6876,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           {activeTab === 'payload' && (
             <SectionCard
               theme="emerald"
-              sectionTag="STEP 8"
+              sectionTag="STEP 7"
               title="Review Permit Request & Deep Insert Submission"
               subtitle="Review all validated permit sections before final transmission to SAP S/4HANA OData V4 service."
               icon="verified"
@@ -7240,12 +7141,12 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                   </label>
                 </div>
 
-                {/* Step 8.1: Permit Attachments & Work Instructions (SAP DMS) */}
+                {/* Step 7.1: Permit Attachments & Work Instructions (SAP DMS) */}
                 <AttachmentManager
                   objectType="PERMIT"
                   stagedFiles={selectedAttachments}
                   onStagedFilesChange={setSelectedAttachments}
-                  title="Step 8.1: Permit Attachments & Drawings (SAP DMS)"
+                  title="Step 7.1: Permit Attachments & Drawings (SAP DMS)"
                   description="Attach P&IDs, JHA documents, vendor certificates, or rigging plans (max 10 MiB per file). Staged files will be automatically uploaded and linked to this permit in SAP DMS upon submission."
                 />
 
@@ -7342,7 +7243,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     ? 'Submitting to SAP...'
                     : blockingValidation
                     ? 'Fix Missing Requirement'
-                    : revisionPermit
+                    : isRevisionMode
                     ? 'Save Changes & Resubmit for Approval'
                     : 'Create permit request'}
                 </span>
@@ -7351,6 +7252,13 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           </div>
         </footer>
       </div>
+
+      {/* Read-only Permit Type Workflow & Approval Matrix Modal */}
+      <PermitTypeWorkflowModal
+        isOpen={showWorkflowGuide}
+        onClose={() => setShowWorkflowGuide(false)}
+        currentPermitType={permitType}
+      />
 
       {/* SAP F4 Value Help Dialog for PPE */}
       <PpeValueHelpDialog
@@ -7654,12 +7562,17 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                         </div>
                         <div>
                           <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">
-                            Lock / Tag No <span className="text-red-500">*</span>
+                            Lock / Tag No{' '}
+                            {isLockTagRequiredForIsolType(pt.IsolType) ? (
+                              <span className="text-red-500">*</span>
+                            ) : (
+                              <span className="text-[9px] font-normal text-slate-400">(Assigned at approval)</span>
+                            )}
                           </label>
                           <input
                             type="text"
-                            required
-                            placeholder="e.g. LT-1001"
+                            required={isLockTagRequiredForIsolType(pt.IsolType)}
+                            placeholder={isLockTagRequiredForIsolType(pt.IsolType) ? 'e.g. LT-1001' : 'Optional (entered at approval)'}
                             value={pt.LockTagNo}
                             onChange={(e) => handleUpdateIsoPoint(idx, 'LockTagNo', e.target.value)}
                             className="ptw-input font-mono text-xs w-full uppercase"
@@ -7939,7 +7852,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                       <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
                         {templateSearch.trim() || templateCategoryFilter !== 'ALL'
                           ? 'Try adjusting your search keyword or category filter.'
-                          : 'To save a template, toggle "Save as Reusable Permit Template (IsTemplate = \'X\')" in Step 2 or Step 8 before submitting a permit, or click "Use as Template" from any permit dossier.'}
+                          : 'To save a template, toggle "Save as Reusable Permit Template (IsTemplate = \'X\')" in Step 2 or Step 7 before submitting a permit, or click "Use as Template" from any permit dossier.'}
                       </p>
                       {looksLikePermitNo && (
                         <div className="mt-4 flex justify-center">
@@ -8107,7 +8020,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
             {/* Modal Footer */}
             <div className="p-3.5 sm:px-5 border-t border-slate-200/80 bg-slate-50/70 flex items-center justify-between gap-3 shrink-0">
               <span className="text-xs text-slate-500">
-                Tip: You can also flag any permit as a template on Step 2 or Step 8 before submission.
+                Tip: You can also flag any permit as a template on Step 2 or Step 7 before submission.
               </span>
               <button
                 type="button"

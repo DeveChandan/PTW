@@ -1113,9 +1113,10 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
     closedDate = parseSapDateTime(p.Aedat, p.Aezet) || (p.LastChangedAt ? parseSapDateTime(p.LastChangedAt) : null);
   }
 
-  const tatC1Sec = isWorkFinished && workCompleteDate && workFinishDate ? secDiff(workCompleteDate, workFinishDate) : -1;
-  const tatC2Sec = isAcclFinished && acclDate && (workCompleteDate || workFinishDate)
-    ? secDiff(acclDate, (workCompleteDate || workFinishDate)!)
+  const tatC1Start = areaOpDate || workFinishDate;
+  const tatC1Sec = isWorkFinished && workCompleteDate && tatC1Start ? secDiff(workCompleteDate, tatC1Start) : -1;
+  const tatC2Sec = isAcclFinished && acclDate && (workCompleteDate || tatC1Start)
+    ? secDiff(acclDate, (workCompleteDate || tatC1Start)!)
     : -1;
   const tatC3Sec = isAropFinished && aropDate && acclDate ? secDiff(aropDate, acclDate) : -1;
   const tatC4Sec = isClosed && closedDate && aropDate ? secDiff(closedDate, aropDate) : -1;
@@ -1278,9 +1279,9 @@ export function calculateGranularPermitTat(p: PermitInfoRecord): DetailedPermitT
       id: 'tat_c1_work_complete',
       stage: 'closing',
       label: 'Work Completion Confirmation',
-      fromEvent: 'Work Finished on Site',
+      fromEvent: areaOpDate ? 'Area Operator Cleared (ACTV)' : 'Work Finished on Site',
       toEvent: 'Work Completion Confirmed',
-      startTimestamp: extractLocalTimeString(workFinishDate),
+      startTimestamp: extractLocalTimeString(tatC1Start),
       endTimestamp: workCompleteDate ? extractLocalTimeString(workCompleteDate) : undefined,
       durationSec: tatC1Sec,
       durationFormatted: formatDurationSeconds(tatC1Sec, true),

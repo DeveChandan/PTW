@@ -8,7 +8,8 @@ import {
   type ClosureWorkflowStep
 } from '../../core/api/modules/permitClosure.api';
 import { resolveWorkspaceScope, isPermitInUserScope } from '../../core/auth/ptwAccess';
-import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { PERMIT_CATEGORIES, getPermitValidityState } from '../../core/ptw/siteProcedure';
+import { PermitValidityBanner, useLiveNowMs } from '../../shared/components/PermitValidityBadge';
 import { toast } from '../../shared/context/ToastContext';
 
 export interface PermitClosureModalProps {
@@ -160,6 +161,7 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const nowMs = useLiveNowMs();
 
   const currentStep = permit ? permitClosureApi.getClosureStep(permit) : 'NOT_READY';
   const config = STAGE_CONFIGS[currentStep] || STAGE_CONFIGS.NOT_READY;
@@ -295,6 +297,8 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
   const cat = PERMIT_CATEGORIES.find(
     (c) => c.code === permit.PermitType || c.sapCode === permit.PermitType
   );
+  const isAlreadyClosed = ['CLSD', 'CLOS'].includes((permit.Status || '').trim().toUpperCase());
+  const closureValidity = getPermitValidityState(permit, nowMs);
 
   const modalContent = (
     <div
@@ -378,6 +382,10 @@ export const PermitClosureModal: React.FC<PermitClosureModalProps> = ({
 
         {/* Modal Scrollable Content */}
         <div className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+          {!isAlreadyClosed && (
+            <PermitValidityBanner validity={closureValidity} mode="overdue" />
+          )}
+
           {/* Submission Error Banner */}
           {submissionError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">

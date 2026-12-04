@@ -9,7 +9,7 @@ const result = await build({
 });
 const compiled = { exports: {} };
 new Function('require', 'module', 'exports', result.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { emptySitePlan, sitePlanRows, preparePermitCreate, preparationsFor, PERMIT_CATEGORIES, approvalGuidance, sitePermitApi, gasTesterApi, auditLogApi, odataClient } = compiled.exports;
+const { emptySitePlan, sitePlanRows, preparePermitCreate, preparationsFor, PERMIT_CATEGORIES, approvalGuidance, getPermitValidityState, formatValidityDuration, sitePermitApi, gasTesterApi, auditLogApi, odataClient } = compiled.exports;
 const completePlan = () => ({
   ...emptySitePlan(),
   nature: ['Welding'],
@@ -639,6 +639,34 @@ test('Section D reference fields mapping to _Safety.ReferenceNo reject values ov
   rescuePayload.RiggingPlanRescuePlan = longRescuePlan.fields.RESC.slice(0, 100);
   const preparedRescue = preparePermitCreate(rescuePayload);
   assert.equal(preparedRescue._Safety.find(r => r.ItemCode === 'RESC').Remarks.length, 255);
+});
+
+test('getPermitValidityState accurately detects expired, expiring soon, valid, and unknown IST validity windows', () => {
+  const nowIst1730 = Date.parse('2026-12-04T17:30:00+05:30');
+
+  const expired = getPermitValidityState({ ValidToD: '2026-12-04', ValidToT: '17:00:00' }, nowIst1730);
+  assert.equal(expired.isExpired, true);
+  assert.equal(expired.severity, 'expired');
+  assert.equal(expired.shortLabel, 'Validity Ended');
+  assert.equal(expired.label, 'Expired 30m ago');
+
+  const expiringSoon = getPermitValidityState({ ValidToD: '2026-12-04', ValidToT: '17:50:00' }, nowIst1730);
+  assert.equal(expiringSoon.isExpired, false);
+  assert.equal(expiringSoon.isExpiringSoon, true);
+  assert.equal(expiringSoon.severity, 'expiring_soon');
+  assert.equal(expiringSoon.label, 'Expires in 20m');
+
+  const valid = getPermitValidityState({ ValidToD: '2026-12-04', ValidToT: '20:00:00' }, nowIst1730);
+  assert.equal(valid.isExpired, false);
+  assert.equal(valid.isExpiringSoon, false);
+  assert.equal(valid.severity, 'valid');
+  assert.equal(valid.label, '2h 30m left');
+
+  const unknown = getPermitValidityState({ ValidToD: '', ValidToT: '' }, nowIst1730);
+  assert.equal(unknown.isExpired, false);
+  assert.equal(unknown.severity, 'unknown');
+
+  assert.equal(formatValidityDuration(90 * 60 * 1000), '1h 30m');
 });
 
 

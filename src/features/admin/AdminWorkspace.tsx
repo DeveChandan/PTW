@@ -12,6 +12,7 @@ import {
   getPtwRoleInfo
 } from '../../core/types/admin.types';
 import { toast } from '../../shared/context/ToastContext';
+import { PermitWorkflowDiagram } from './PermitWorkflowDiagram';
 
 interface AdminWorkspaceProps {
   user: SapUser | null;
@@ -24,6 +25,7 @@ type SortDirection = 'ASC' | 'DESC';
 export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) => {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [adminTab, setAdminTab] = useState<'ROLES' | 'WORKFLOW'>('ROLES');
 
   // User Roles State
   const [userRoles, setUserRoles] = useState<SapUserRoleRecord[]>([]);
@@ -961,6 +963,38 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
         </div>
       </div>
 
+      {/* Admin Sub-Workspace Tabs */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setAdminTab('ROLES')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+            adminTab === 'ROLES'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[16px]">admin_panel_settings</span>
+          <span>User Role Governance</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAdminTab('WORKFLOW')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+            adminTab === 'WORKFLOW'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[16px]">account_tree</span>
+          <span>Permit Workflow Tracker</span>
+        </button>
+      </div>
+
+      {adminTab === 'WORKFLOW' ? (
+        <PermitWorkflowDiagram />
+      ) : (
+      <>
       {/* 2. Space-Efficient Horizontal KPI Metric Ribbon */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 shadow-xs flex items-center gap-3">
@@ -1573,6 +1607,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ user, onBack }) 
           )}
         </div>
       </div>
+      </>
+      )}
 
       {/* 5. ASSIGN ROLE MODAL (Enhanced Enterprise UI/UX for 1-10,000+ Users & Config Master Data) */}
       {showAddModal && typeof document !== 'undefined' && createPortal(

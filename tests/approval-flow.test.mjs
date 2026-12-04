@@ -1443,3 +1443,137 @@ test('resolveWorkspaceScope, sitePermitApi Arbpl filter, and approval/closure Pl
   }
 });
 
+test('buildPermitWorkflowSummary identifies completed, current, skipped, and rejected lifecycle steps for Admin', async () => {
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+
+  const result = await build({
+    stdin: {
+      contents: `export { buildPermitWorkflowSummary } from './src/features/admin/permitWorkflowGraph';`,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+  const { buildPermitWorkflowSummary } = compiled.exports;
+
+  // 1. Hot Work with APPR1 signed -> APPR2 is current
+  const hotSummary = buildPermitWorkflowSummary({
+    Permit_No: 'PTW0000201',
+    PermitType: 'HOT',
+    Status: 'CRTD',
+    Werks: '1002',
+    Arbpl: 'DMEC-CA',
+    ValidFromT: '10:00:00',
+    GasTestRequired: 'X',
+    IsolationRequired: 'N',
+    Ernam: 'ISSUER1',
+    Erdat: '2026-12-03',
+    Erzet: '09:00:00',
+    _Approval: [
+      { PermitNo: 'PTW0000201', SeqNo: '1', Stage: 'APPR', RoleId: 'PTW_APPR1', Action: 'AP', SignedBy: 'APPR_USER_1', ActionDate: '2026-12-03', ActionTime: '09:15:00' }
+    ]
+  });
+  assert.equal(hotSummary.nodes.find((n) => n.id === 'create').status, 'completed');
+  assert.equal(hotSummary.nodes.find((n) => n.id === 'gas').status, 'completed');
+  assert.equal(hotSummary.nodes.find((n) => n.id === 'isolation').status, 'skipped');
+  assert.equal(hotSummary.nodes.find((n) => n.id === 'approval_PTW_APPR1').status, 'completed');
+  assert.equal(hotSummary.nodes.find((n) => n.id === 'approval_PTW_APPR2').status, 'current');
+  assert.equal(hotSummary.nodes.find((n) => n.id === 'acceptor').status, 'pending');
+
+  // 2. Closed permit reaches 100% completion
+  const closedSummary = buildPermitWorkflowSummary({
+    Permit_No: 'PTW0000202',
+    PermitType: 'COLD',
+    Status: 'CLSD',
+    Werks: '1002',
+    Arbpl: 'DMEC-CA',
+    GasTestRequired: ' ',
+    IsolationRequired: 'N',
+    WorkCompleted: 'X',
+    ClosedByAcceptor: 'X',
+    ClosedByAreaOpp: 'X'
+  });
+  assert.equal(closedSummary.progressPercent, 100);
+  assert.equal(closedSummary.nodes.find((n) => n.id === 'approvals_skip').status, 'skipped');
+  assert.equal(closedSummary.nodes.find((n) => n.id === 'clsd').status, 'completed');
+
+  // 3. Rejected permit highlights rejected tier
+  const rejectedSummary = buildPermitWorkflowSummary({
+    Permit_No: 'PTW0000203',
+    PermitType: 'HOT',
+    Status: 'REJT',
+    Werks: '1002',
+    Arbpl: 'DMEC-CA',
+    ValidFromT: '10:00:00',
+    GasTestRequired: ' ',
+    IsolationRequired: 'N',
+    _Approval: [
+      { PermitNo: 'PTW0000203', SeqNo: '1', Stage: 'APPR', RoleId: 'PTW_APPR1', Action: 'RJ', SignedBy: 'APPR_USER_1', Comments: 'Missing fire watch' }
+    ]
+  });
+  assert.equal(rejectedSummary.nodes.find((n) => n.id === 'approval_PTW_APPR1').status, 'rejected');
+  assert.equal(rejectedSummary.nodes.find((n) => n.id === 'approval_PTW_APPR1').comment, 'Missing fire watch');
+});
+
+test('14-row Crew Ledger helpers build 14 slots, extract filled workers sequentially, and parse pasted crew lines', async () => {
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+
+  const result = await build({
+    stdin: {
+      contents: `export * from './src/features/permits/crewLedgerUtils';`,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    define: { 'import.meta.env': '{}' }
+  });
+
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+  const { CREW_LEDGER_ROW_COUNT, buildCrewLedgerSlots, extractWorkersFromSlots, parsePastedCrewLines } = compiled.exports;
+
+  assert.equal(CREW_LEDGER_ROW_COUNT, 14);
+  const slots = buildCrewLedgerSlots(
+    [{ PermitNo: '', ItemNo: '1', WorkerTypeCode: 'EMP', WorkerName: 'ALICE', PhoneNo: '9876543210', EmpId: 'E01', ContractorId: '', ContractorName: '', Shift: 'G' }],
+    'EMP',
+    'G'
+  );
+  assert.equal(slots.length, 14);
+  assert.equal(slots[0].WorkerName, 'ALICE');
+  assert.equal(slots[13].WorkerName, '');
+
+  slots[4].WorkerName = 'BOB';
+  slots[4].WorkerTypeCode = 'CONT';
+  slots[4].ContractorName = 'ABC INFRA';
+  const extracted = extractWorkersFromSlots(slots, 'G');
+  assert.equal(extracted.length, 2);
+  assert.deepEqual(extracted.map((w) => [w.ItemNo, w.WorkerName]), [['1', 'ALICE'], ['2', 'BOB']]);
+  assert.equal(extracted[1].ContractorName, 'ABC INFRA');
+
+  const pasted = parsePastedCrewLines('JOHN DOE, 9876543210, EMP101\nRAMESH PATEL, 9876543211, EMP102', 'EMP', 'A');
+  assert.equal(pasted.length, 2);
+  assert.equal(pasted[0].WorkerName, 'JOHN DOE');
+  assert.equal(pasted[0].EmpId, 'EMP101');
+  assert.equal(pasted[1].Shift, 'A');
+});
+

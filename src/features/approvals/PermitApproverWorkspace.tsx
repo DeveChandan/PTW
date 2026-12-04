@@ -4,7 +4,14 @@ import type { SapUser } from '../../core/auth/sapAuthContext';
 import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/types/ptw.types';
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitApproverApi, getNextApprovalStep, getActiveCycleApprovals, NextApprovalStepInfo } from '../../core/api/modules/permitApprover.api';
-import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { PERMIT_CATEGORIES, getPermitValidityState } from '../../core/ptw/siteProcedure';
+import {
+  PermitValidityBadge,
+  PermitValidityBanner,
+  useLiveNowMs,
+  matchesValidityFilter,
+  type ValidityQueueFilter
+} from '../../shared/components/PermitValidityBadge';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk, extractHazardRisk } from '../permits/RiskMatrix5x5Section';
@@ -109,6 +116,8 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
   const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('PENDING_APPROVAL');
+  const [validityFilter, setValidityFilter] = useState<ValidityQueueFilter>('ALL');
+  const nowMs = useLiveNowMs();
   const [mobileView, setMobileView] = useState<MobileView>(initialPermitNo ? 'detail' : 'queue');
   const [dossierTab, setDossierTab] = useState<DossierTab>('overview');
 
@@ -753,9 +762,22 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
     };
   }, [selectedPermit, activeWorkTypes, isIsolationRequired, isPermitRejected, nextStepInfo, isUserAdmin, userApproverTiers, hasApproverAuthorization, user?.id]);
 
+  const selectedValidity = useMemo(
+    () => getPermitValidityState(selectedPermit, nowMs),
+    [selectedPermit, nowMs]
+  );
+
   // Handle Digital Approval Submission via SAP RAP Bound Action
   const handleSubmitApproval = async (actionToSubmit: 'AP' | 'RJ', customReason?: string) => {
     if (!selectedPermit) return;
+
+    if (getPermitValidityState(selectedPermit).isExpired) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} validity has ended (${selectedPermit.ValidToD || ''} ${selectedPermit.ValidToT || ''}). Approval and rejection actions are locked.`,
+        { title: 'Validity Ended' }
+      );
+      return;
+    }
 
     const finalComments = (customReason !== undefined ? customReason : approvalComments).trim();
 
@@ -921,6 +943,7 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
   const filteredPermits = useMemo(() => {
     return permits.filter((p) => {
       if (!isPermitInUserScope(p, approverScope, isUserAdmin)) return false;
+      if (!matchesValidityFilter(p, validityFilter, nowMs)) return false;
       if (filterStatus !== 'PENDING_APPROVAL' || isUserAdmin || userApproverTiers.length === 0) {
         return true;
       }
@@ -934,7 +957,7 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
         (step.roleId === 'PTW_APPR2' && userRoles.includes('PTW_APPROVER'))
       );
     });
-  }, [permits, approverScope, filterStatus, isUserAdmin, userApproverTiers, userRoles]);
+  }, [permits, approverScope, validityFilter, nowMs, filterStatus, isUserAdmin, userApproverTiers, userRoles]);
 
   // Counts for KPI Strip (Plant-wide summary from SAP with fallback)
   const pendingCount = useMemo(() => {
@@ -1421,6 +1444,28 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                   </button>
                 )}
               </div>
+
+              <div className="flex items-center gap-1 pt-1">
+                <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">Validity:</span>
+                {([
+                  { id: 'ALL', label: 'All' },
+                  { id: 'VALID_ONLY', label: 'Hide Expired' },
+                  { id: 'EXPIRED_ONLY', label: 'Expired Only' }
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setValidityFilter(opt.id)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition cursor-pointer ${
+                      validityFilter === opt.id
+                        ? 'bg-[#006398] text-white border-[#006398]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -1532,6 +1577,10 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                             <span className="material-symbols-outlined text-[11px]">lock</span>
                             <span>LOTO REQ</span>
                           </span>
+                        )}
+
+                        {!['REJT', 'CANC', 'CLSD', 'CLOS'].includes((item.Status || '').trim().toUpperCase()) && (
+                          <PermitValidityBadge validity={getPermitValidityState(item, nowMs)} />
                         )}
                       </div>
 
@@ -2636,12 +2685,15 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                       </div>
                     </div>
 
+                    <PermitValidityBanner validity={selectedValidity} blockedActionLabel="Approval" />
+
                     {/* Action Execution Buttons: 1-Click Approve or Reject */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                       <button
                         type="button"
                         disabled={
                           submitting ||
+                          selectedValidity.isExpired ||
                           !hasApproverAuthorization ||
                           !isSelectedInScope ||
                           (!isUserAdmin && !approvalReadiness?.canUserSignCurrentStep)
@@ -2649,7 +2701,9 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                         onClick={() => void handleSubmitApproval('AP')}
                         className="py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                         title={
-                          !hasApproverAuthorization
+                          selectedValidity.isExpired
+                            ? `Permit validity ended (${selectedValidity.validToLabel}). Approval is locked.`
+                            : !hasApproverAuthorization
                             ? `Approver authorization required. Current roles: ${userRoles.join(', ') || 'None'}`
                             : !approvalReadiness?.canUserSignCurrentStep
                             ? `Current step requires ${nextStepInfo.roleId}. Authorized: ${userApproverTiers.join(', ')}`
@@ -2660,6 +2714,11 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                           <>
                             <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
                             <span>Signing in SAP...</span>
+                          </>
+                        ) : selectedValidity.isExpired ? (
+                          <>
+                            <span className="material-symbols-outlined text-[18px]">event_busy</span>
+                            <span>Validity Ended (Locked)</span>
                           </>
                         ) : !hasApproverAuthorization ? (
                           <>
@@ -2683,6 +2742,7 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                         type="button"
                         disabled={
                           submitting ||
+                          selectedValidity.isExpired ||
                           !hasApproverAuthorization ||
                           !isSelectedInScope ||
                           (!isUserAdmin && !approvalReadiness?.canUserSignCurrentStep)
@@ -2690,7 +2750,9 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
                         onClick={() => setShowRejectModal(true)}
                         className="py-3 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                         title={
-                          !hasApproverAuthorization
+                          selectedValidity.isExpired
+                            ? `Permit validity ended (${selectedValidity.validToLabel}). Rejection is locked.`
+                            : !hasApproverAuthorization
                             ? 'Approver authorization required to reject permits'
                             : !approvalReadiness?.canUserSignCurrentStep
                             ? `Current step requires ${nextStepInfo.roleId}. Authorized: ${userApproverTiers.join(', ')}`

@@ -429,10 +429,10 @@ test('calculateGranularPermitTat accurately computes all 4 permit closing steps 
   assert.equal(tat.permitNo, 'PTW0000108');
   assert.equal(tat.status, 'CLSD');
 
-  // Step C1: Work Completion Confirmation
-  assert.equal(tat.tatC1Sec, 24);
-  assert.equal(tat.tatC1Formatted, '24 seconds');
-  assert.equal(tat.tatC1Rating, '🟢 Excellent');
+  // Step C1: Actual Work Time (Area Operator Cleared -> Acceptor Work Completion Confirmed: 12:05:00Z -> 12:45:24Z = 2424s)
+  assert.equal(tat.tatC1Sec, 2424);
+  assert.equal(tat.tatC1Formatted, '40 minutes 24 seconds');
+  assert.equal(tat.tatC1Rating, '🔴 Overrun');
 
   // Step C2: Acceptor Handover (ACCL)
   assert.equal(tat.tatC2Sec, 25);
@@ -449,15 +449,15 @@ test('calculateGranularPermitTat accurately computes all 4 permit closing steps 
   assert.equal(tat.tatC4Formatted, '30 seconds');
   assert.equal(tat.tatC4Rating, '🟢 Excellent');
 
-  // Total Closing TAT = 24 + 25 + 40 + 30 = 119 seconds = 1 minute 59 seconds
-  assert.equal(tat.closingTatSec, 119);
-  assert.equal(tat.closingTatFormatted, '1 minute 59 seconds');
+  // Total Closing TAT = 2424 + 25 + 40 + 30 = 2519 seconds = 41 minutes 59 seconds
+  assert.equal(tat.closingTatSec, 2519);
+  assert.equal(tat.closingTatFormatted, '41 minutes 59 seconds');
   assert.equal(tat.closingRating, '🟢 Optimal');
 
   // Verify Closing Steps array
   assert.equal(tat.closingSteps.length, 4);
   assert.equal(tat.closingSteps[0].id, 'tat_c1_work_complete');
-  assert.equal(tat.closingSteps[0].durationFormatted, '24 seconds');
+  assert.equal(tat.closingSteps[0].durationFormatted, '40 minutes 24 seconds');
   assert.equal(tat.closingSteps[1].id, 'tat_c2_accl');
   assert.equal(tat.closingSteps[1].durationFormatted, '25 seconds');
   assert.equal(tat.closingSteps[2].id, 'tat_c3_arop');

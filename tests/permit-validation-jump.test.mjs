@@ -214,17 +214,17 @@ test('Validation Target: Safety roles (Fire Watch, Standby, Rescue, Rigging) map
 test('Validation Target: Crew muster, PPE, hazards and checklists map to their respective steps', () => {
   const workerTarget = getValidationTarget('Add the actual crew and make the crew quantity match the worker list.');
   assert.equal(workerTarget.tab, 'workers');
-  assert.equal(workerTarget.stepNumber, 4);
+  assert.equal(workerTarget.stepNumber, 5);
   assert.equal(workerTarget.fieldId, 'field-worker-name');
 
   const ppeTarget = getValidationTarget('Each PPE item needs its real code and description.');
   assert.equal(ppeTarget.tab, 'ppe');
-  assert.equal(ppeTarget.stepNumber, 5);
+  assert.equal(ppeTarget.stepNumber, 4);
   assert.equal(ppeTarget.fieldId, 'field-ppe-code');
 
   const hazardTarget = getValidationTarget('Add the work hazards and required controls.');
-  assert.equal(hazardTarget.tab, 'hazards');
-  assert.equal(hazardTarget.stepNumber, 6);
+  assert.equal(hazardTarget.tab, 'procedure');
+  assert.equal(hazardTarget.stepNumber, 3);
   assert.equal(hazardTarget.fieldId, 'field-hazard-desc');
 
   const prepTarget = getValidationTarget('Review preparation: Gas detector calibrated and verified.');
@@ -238,14 +238,14 @@ test('Validation Target: Crew muster, PPE, hazards and checklists map to their r
   assert.equal(chkTarget.fieldId, 'procedure-chk-modal-btn');
 });
 
-test('Validation Target: Incomplete category compliance checklist maps to Step 5 with target button ID', () => {
+test('Validation Target: Incomplete category compliance checklist maps to Step 4 with target button ID', () => {
   const cseTarget = getValidationTarget(
     'Compliance checklist (_CHK) for "Confined space Entry" is incomplete (0/23 questions verified). Complete all questionnaire items before proceeding.',
     'checklist-cat-CSE',
     'ppe'
   );
   assert.equal(cseTarget.tab, 'ppe');
-  assert.equal(cseTarget.stepNumber, 5);
+  assert.equal(cseTarget.stepNumber, 4);
   assert.equal(cseTarget.fieldId, 'checklist-cat-CSE');
   assert.ok(cseTarget.fieldLabel.includes('Confined space Entry'));
 
@@ -255,7 +255,7 @@ test('Validation Target: Incomplete category compliance checklist maps to Step 5
     'ppe'
   );
   assert.equal(wahTarget.tab, 'ppe');
-  assert.equal(wahTarget.stepNumber, 5);
+  assert.equal(wahTarget.stepNumber, 4);
   assert.equal(wahTarget.fieldId, 'checklist-cat-W@H');
   assert.ok(wahTarget.fieldLabel.includes('Work at height'));
 });
@@ -332,7 +332,7 @@ test('Validation Target: ReferenceNo (30-char limit), DRAW/RADP fields, and cust
 
   const customSafetyTarget = getValidationTarget('Select YES, NO, or NA for custom safety check #S01 (Verify barricade) before proceeding.');
   assert.equal(customSafetyTarget.tab, 'ppe');
-  assert.equal(customSafetyTarget.stepNumber, 5);
+  assert.equal(customSafetyTarget.stepNumber, 4);
   assert.equal(customSafetyTarget.fieldId, 'field-custom-safety-checks');
 });
 

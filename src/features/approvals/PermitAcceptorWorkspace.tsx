@@ -6,7 +6,14 @@ import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/s
 import { permitApproverApi } from '../../core/api/modules/permitApprover.api';
 import { checklistApi, toSapChecklistPermitType } from '../../core/api/modules/checklist.api';
 import type { ChecklistAnswer, ChecklistAnswerType, SapChecklistItem } from '../../core/types/checklist.types';
-import { PERMIT_CATEGORIES } from '../../core/ptw/siteProcedure';
+import { PERMIT_CATEGORIES, getPermitValidityState } from '../../core/ptw/siteProcedure';
+import {
+  PermitValidityBadge,
+  PermitValidityBanner,
+  useLiveNowMs,
+  matchesValidityFilter,
+  type ValidityQueueFilter
+} from '../../shared/components/PermitValidityBadge';
 import { PermitChecklistModal } from '../permits/PermitChecklistModal';
 import { PermitTypeIcon } from '../../shared/components/PermitTypeIcon';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
@@ -14,6 +21,14 @@ import { toast } from '../../shared/context/ToastContext';
 import { getMaxHazardRisk } from '../permits/RiskMatrix5x5Section';
 import { getTimeBand } from '../../core/ptw/approvalMatrix';
 import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
+import {
+  CREW_LEDGER_ROW_COUNT,
+  buildCrewLedgerSlots,
+  extractWorkersFromSlots,
+  parsePastedCrewLines,
+  type CrewLedgerSlot
+} from '../permits/crewLedgerUtils';
+import { sanitizePhoneNumber, validatePhoneNumber } from '../../core/utils/phoneValidation';
 import {
   resolveWorkspaceScope,
   getScopedWorkCentersForPlant,
@@ -95,6 +110,8 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   const [plant, setPlant] = useState<string>(getDefaultPlantFilter(user?.plant));
   const [searchQuery, setSearchQuery] = useState<string>(initialPermitNo || '');
   const [filterStatus, setFilterStatus] = useState<FilterStatus>('PENDING_ACCEPTANCE');
+  const [validityFilter, setValidityFilter] = useState<ValidityQueueFilter>('ALL');
+  const nowMs = useLiveNowMs();
   const [dossierTab, setDossierTab] = useState<DossierTab>('clearance');
   const [mobileView, setMobileView] = useState<MobileView>(initialPermitNo ? 'detail' : 'queue');
 
@@ -144,11 +161,9 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   const [activeChecklistSapType, setActiveChecklistSapType] = useState<string>('');
   const [isChecklistModalOpen, setIsChecklistModalOpen] = useState<boolean>(false);
 
-  const [newWorkerType, setNewWorkerType] = useState<'EMP' | 'CONT'>('EMP');
-  const [newWorkerName, setNewWorkerName] = useState<string>('');
-  const [newWorkerEmpId, setNewWorkerEmpId] = useState<string>('');
-  const [newWorkerContractor, setNewWorkerContractor] = useState<string>('');
-  const [newWorkerPhone, setNewWorkerPhone] = useState<string>('');
+  const [crewSlots, setCrewSlots] = useState<CrewLedgerSlot[]>(() => buildCrewLedgerSlots([], 'EMP', 'G'));
+  const [showCrewPasteBox, setShowCrewPasteBox] = useState<boolean>(false);
+  const [crewPasteText, setCrewPasteText] = useState<string>('');
   const [savingWorker, setSavingWorker] = useState<boolean>(false);
 
   // Rejection Modal State
@@ -158,10 +173,33 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Scroll to top on view changes
+  // Scroll to top and reset 14-row crew input sheet on view/permit changes
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
   }, [selectedPermitNo, dossierTab, mobileView]);
+
+  useEffect(() => {
+    setCrewSlots(buildCrewLedgerSlots([], 'EMP', selectedPermit?.Shift || 'G'));
+    setShowCrewPasteBox(false);
+    setCrewPasteText('');
+  }, [selectedPermitNo]);
+
+  // Sync default Shift on empty/untouched crew rows once selectedPermit detail loads from SAP
+  useEffect(() => {
+    const permitShift = (selectedPermit?.Shift || '').trim();
+    if (!permitShift) return;
+    setCrewSlots((prev) => {
+      const hasAnyTypedInput = prev.some(
+        (s) =>
+          s.WorkerName.trim().length > 0 ||
+          s.PhoneNo.trim().length > 0 ||
+          s.EmpId.trim().length > 0 ||
+          s.ContractorName.trim().length > 0
+      );
+      if (hasAnyTypedInput) return prev;
+      return prev.map((s) => ({ ...s, Shift: permitShift }));
+    });
+  }, [selectedPermit?.Permit_No, selectedPermit?.Shift]);
 
   // Helper to create basic permit placeholder from summary record
   const createBasicPermitDossier = (record: PermitInfoRecord): PermitDeepInsertResponse => {
@@ -551,41 +589,127 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     }
   };
 
-  const handleAddWorker = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPermit) return;
-    const cleanName = newWorkerName.trim();
-    if (!cleanName) {
-      toast.warning('Worker name is required.', { title: 'Missing Name' });
+  const filledCrewSlotsCount = useMemo(
+    () => crewSlots.filter((s) => s.WorkerName.trim().length > 0).length,
+    [crewSlots]
+  );
+
+  const handleUpdateCrewSlot = (slotIdx: number, patch: Partial<CrewLedgerSlot>) => {
+    setCrewSlots((prev) => prev.map((s, i) => (i === slotIdx ? { ...s, ...patch } : s)));
+  };
+
+  const handleClearCrewSlot = (slotIdx: number) => {
+    const defaultShift = selectedPermit?.Shift || 'G';
+    setCrewSlots((prev) =>
+      prev.map((s, i) =>
+        i === slotIdx
+          ? {
+              ...s,
+              WorkerName: '',
+              PhoneNo: '',
+              EmpId: '',
+              ContractorId: '',
+              ContractorName: '',
+              Shift: defaultShift
+            }
+          : s
+      )
+    );
+  };
+
+  const handleSetAllCrewType = (typeCode: 'EMP' | 'CONT') => {
+    setCrewSlots((prev) => prev.map((s) => ({ ...s, WorkerTypeCode: typeCode })));
+    toast.info(`All ${CREW_LEDGER_ROW_COUNT} input rows set to ${typeCode}.`);
+  };
+
+  const handleClearAllCrew = () => {
+    setCrewSlots(buildCrewLedgerSlots([], 'EMP', selectedPermit?.Shift || 'G'));
+    toast.info(`Cleared all ${CREW_LEDGER_ROW_COUNT} crew ledger input rows.`);
+  };
+
+  const handleApplyCrewPaste = () => {
+    const parsed = parsePastedCrewLines(crewPasteText, 'EMP', selectedPermit?.Shift || 'G');
+    if (parsed.length === 0) {
+      toast.warning('Paste at least one worker name (one per line).', { title: 'Nothing to Paste' });
       return;
     }
-    if (newWorkerType === 'CONT' && !newWorkerContractor.trim()) {
-      toast.warning('Contractor name is required for contractor workers.', {
-        title: 'Missing Contractor'
-      });
-      return;
+    setCrewSlots((prev) => {
+      const next = prev.map((s) => ({ ...s }));
+      let pasteIdx = 0;
+      for (let i = 0; i < next.length && pasteIdx < parsed.length; i++) {
+        if (!next[i].WorkerName.trim()) {
+          next[i] = { ...next[i], ...parsed[pasteIdx++] };
+        }
+      }
+      return next;
+    });
+    setCrewPasteText('');
+    setShowCrewPasteBox(false);
+    toast.success(`Populated ${parsed.length} crew row(s) into the ledger sheet.`);
+  };
+
+  const validatePendingCrewSlots = (): WorkerRecord[] | null => {
+    if (!selectedPermit) return null;
+    for (const slot of crewSlots) {
+      const hasName = slot.WorkerName.trim().length > 0;
+      const hasOtherData =
+        slot.PhoneNo.trim().length > 0 ||
+        slot.EmpId.trim().length > 0 ||
+        slot.ContractorName.trim().length > 0;
+
+      if (!hasName && hasOtherData) {
+        toast.warning(`Row #${slot.slotNo}: Enter Worker Full Name or clear the row.`, {
+          title: 'Incomplete Row'
+        });
+        return null;
+      }
+      if (hasName && slot.PhoneNo.trim()) {
+        const phoneCheck = validatePhoneNumber(slot.PhoneNo, false);
+        if (!phoneCheck.isValid) {
+          toast.warning(`Row #${slot.slotNo} (${slot.WorkerName}): ${phoneCheck.error}`, {
+            title: 'Invalid Phone Number'
+          });
+          return null;
+        }
+      }
+      if (hasName && slot.WorkerTypeCode === 'CONT' && !slot.ContractorName.trim()) {
+        toast.warning(`Row #${slot.slotNo} (${slot.WorkerName}): Contractor Company is mandatory for CONT workers.`, {
+          title: 'Missing Contractor'
+        });
+        return null;
+      }
     }
+    return extractWorkersFromSlots(crewSlots, selectedPermit.Shift || 'G');
+  };
+
+  const savePendingCrewSlots = async (toCreate: WorkerRecord[]): Promise<boolean> => {
+    if (!selectedPermit || toCreate.length === 0) return true;
 
     const existingWorkers = selectedPermit._Worker || [];
-    const maxItemNo = existingWorkers.reduce((max, w) => {
+    let nextItemNum = existingWorkers.reduce((max, w) => {
       const n = Number.parseInt(String(w.ItemNo || '0'), 10);
       return Number.isFinite(n) && n > max ? n : max;
     }, 0);
-    const nextItemNo = String(maxItemNo + 1);
 
     setSavingWorker(true);
+    const createdList: WorkerRecord[] = [];
     try {
-      const created = await permitApproverApi.addPermitWorker(selectedPermit.Permit_No, {
-        ItemNo: nextItemNo,
-        WorkerTypeCode: newWorkerType,
-        WorkerName: cleanName,
-        PhoneNo: newWorkerPhone.trim(),
-        ContractorId: '',
-        ContractorName: newWorkerType === 'CONT' ? newWorkerContractor.trim() : '',
-        EmpId: newWorkerType === 'EMP' ? newWorkerEmpId.trim() : '',
-        Shift: selectedPermit.Shift || ''
-      });
-      const updatedWorkers = [...existingWorkers, created];
+      for (const worker of toCreate) {
+        nextItemNum += 1;
+        const created = await permitApproverApi.addPermitWorker(selectedPermit.Permit_No, {
+          ItemNo: String(nextItemNum),
+          WorkerTypeCode: worker.WorkerTypeCode,
+          WorkerName: worker.WorkerName,
+          PhoneNo: worker.PhoneNo,
+          ContractorId: worker.ContractorId || '',
+          ContractorName: worker.ContractorName || '',
+          EmpId: worker.EmpId || '',
+          Shift: worker.Shift || selectedPermit.Shift || ''
+        });
+        createdList.push(created);
+      }
+
+      const updatedWorkers = [...existingWorkers, ...createdList];
       setSelectedPermit((prev) =>
         prev
           ? {
@@ -595,17 +719,25 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
             }
           : prev
       );
-      setNewWorkerName('');
-      setNewWorkerEmpId('');
-      setNewWorkerContractor('');
-      setNewWorkerPhone('');
-      toast.success(`Added ${cleanName} to Crew Ledger (_Worker).`, {
-        title: 'Worker Added'
-      });
+      setCrewSlots(buildCrewLedgerSlots([], 'EMP', selectedPermit.Shift || 'G'));
+      return true;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to add worker in SAP', {
-        title: 'Add Worker Failed'
+      if (createdList.length > 0) {
+        const updatedWorkers = [...existingWorkers, ...createdList];
+        setSelectedPermit((prev) =>
+          prev
+            ? {
+                ...prev,
+                _Worker: updatedWorkers,
+                PersonsQty: updatedWorkers.length
+              }
+            : prev
+        );
+      }
+      toast.error(err instanceof Error ? err.message : 'Failed to save crew workers in SAP', {
+        title: 'Save Crew Failed'
       });
+      return false;
     } finally {
       setSavingWorker(false);
     }
@@ -613,6 +745,13 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
   const handleDeleteWorker = async (worker: WorkerRecord) => {
     if (!selectedPermit) return;
+    if (getPermitValidityState(selectedPermit).isExpired) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} validity has ended. Crew Ledger cannot be modified.`,
+        { title: 'Validity Ended' }
+      );
+      return;
+    }
     setSavingWorker(true);
     try {
       await permitApproverApi.deletePermitWorker(selectedPermit.Permit_No, worker.ItemNo);
@@ -641,6 +780,14 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   // Handle Accept Permit Submission via SAP RAP Bound Action: acceptPermit
   const handleAcceptPermit = async () => {
     if (!selectedPermit || loadingDetail || detailSyncWarning) return;
+
+    if (getPermitValidityState(selectedPermit).isExpired) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} validity has ended (${selectedPermit.ValidToD || ''} ${selectedPermit.ValidToT || ''}). Field acceptance is locked; you can reject/return it.`,
+        { title: 'Validity Ended' }
+      );
+      return;
+    }
 
     if (!isPermitInUserScope(selectedPermit, acceptorScope, isUserAdmin)) {
       toast.warning(
@@ -671,7 +818,12 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
       }
     }
 
-    if ((selectedPermit._Worker || []).length === 0) {
+    const pendingCrewToSave = validatePendingCrewSlots();
+    if (pendingCrewToSave === null) {
+      return;
+    }
+
+    if ((selectedPermit._Worker || []).length === 0 && pendingCrewToSave.length === 0) {
       toast.warning('Please add at least one worker to the Crew Ledger (_Worker) before accepting.', {
         title: 'Crew Ledger Empty'
       });
@@ -688,7 +840,15 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
     setSubmitting(true);
     try {
-      // Save any unsaved _CHK responses via POST /PermitInfo(Permit_No='...')/_CHK before .acceptPermit
+      // 1. Save any pending 14-row Crew Ledger entries via POST /PermitInfo(Permit_No='...')/_Worker before .acceptPermit
+      if (pendingCrewToSave.length > 0) {
+        const crewSaved = await savePendingCrewSlots(pendingCrewToSave);
+        if (!crewSaved) {
+          return;
+        }
+      }
+
+      // 2. Save any unsaved _CHK responses via POST /PermitInfo(Permit_No='...')/_CHK before .acceptPermit
       if (chkQuestions.length > 0) {
         const existingChkSet = new Set(
           (selectedPermit._CHK || []).map((r) => `${r.PermitType}::${String(r.QuestionnaireId).trim()}`)
@@ -744,6 +904,14 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   // Handle Reject Permit Submission via SAP RAP Bound Action: rejectAcceptor
   const handleRejectAcceptor = async () => {
     if (!selectedPermit || loadingDetail || detailSyncWarning) return;
+
+    if (getPermitValidityState(selectedPermit).isExpired) {
+      toast.warning(
+        `Permit ${selectedPermit.Permit_No} validity has ended (${selectedPermit.ValidToD || ''} ${selectedPermit.ValidToT || ''}). Rejection is locked.`,
+        { title: 'Validity Ended' }
+      );
+      return;
+    }
 
     if (!isPermitInUserScope(selectedPermit, acceptorScope, isUserAdmin)) {
       toast.warning(
@@ -934,10 +1102,19 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     };
   }, [plant, acceptorScope.scopeKey, isUserAdmin, isLoadingRoles]);
 
+  const selectedValidity = useMemo(
+    () => getPermitValidityState(selectedPermit, nowMs),
+    [selectedPermit, nowMs]
+  );
+
   // Strictly filter permits by Acceptor's assigned Plant + Work Center
   const filteredPermits = useMemo(() => {
-    return permits.filter((p) => isPermitInUserScope(p, acceptorScope, isUserAdmin));
-  }, [permits, acceptorScope, isUserAdmin]);
+    return permits.filter(
+      (p) =>
+        isPermitInUserScope(p, acceptorScope, isUserAdmin) &&
+        matchesValidityFilter(p, validityFilter, nowMs)
+    );
+  }, [permits, acceptorScope, isUserAdmin, validityFilter, nowMs]);
 
   // Checklist counts
   const checkedCount = [checkSafetyControls, checkTbtCompleted, checkPpeVerified, checkCrewRoster].filter(Boolean).length;
@@ -953,8 +1130,8 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
   }, [loadingChkQuestions, chkQuestions.length, chkAnsweredCount]);
 
   const hasCrewWorkers = useMemo(() => {
-    return (selectedPermit?._Worker || []).length > 0;
-  }, [selectedPermit?._Worker]);
+    return (selectedPermit?._Worker || []).length > 0 || filledCrewSlotsCount > 0;
+  }, [selectedPermit?._Worker, filledCrewSlotsCount]);
 
   // Dynamic Readiness Evaluation
   const acceptorReadiness = useMemo(() => {
@@ -1404,6 +1581,28 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                 </button>
               ))}
             </div>
+
+            <div className="flex items-center gap-1 pt-0.5">
+              <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">Validity:</span>
+              {([
+                { id: 'ALL', label: 'All' },
+                { id: 'VALID_ONLY', label: 'Hide Expired' },
+                { id: 'EXPIRED_ONLY', label: 'Expired Only' }
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setValidityFilter(opt.id)}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border transition cursor-pointer ${
+                    validityFilter === opt.id
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Permit Queue Card List */}
@@ -1474,9 +1673,14 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                       {item.JobDesc || 'Standard maintenance activity'}
                     </p>
 
-                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono">
                       <span>Area: {item.AreaLoc || '—'}</span>
-                      <span>Resp: {item.SupvName || item.PersonResp || '—'}</span>
+                      <div className="flex items-center gap-1.5">
+                        {!['REJT', 'CANC', 'CLSD', 'CLOS'].includes((item.Status || '').trim().toUpperCase()) && (
+                          <PermitValidityBadge validity={getPermitValidityState(item, nowMs)} />
+                        )}
+                        <span>Resp: {item.SupvName || item.PersonResp || '—'}</span>
+                      </div>
                     </div>
                   </div>
                 );
@@ -2039,7 +2243,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                                 <th className="py-2 px-3">Type</th>
                                 <th className="py-2 px-3">Emp / Contractor</th>
                                 <th className="py-2 px-3">Phone</th>
-                                {isReadyForAcceptance && hasAcceptorAuthorization && (
+                                {!selectedValidity.isExpired && isReadyForAcceptance && hasAcceptorAuthorization && (
                                   <th className="py-2 px-3 text-right">Action</th>
                                 )}
                               </tr>
@@ -2054,7 +2258,7 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                                     {w.WorkerTypeCode === 'CONT' ? w.ContractorName || '—' : w.EmpId || '—'}
                                   </td>
                                   <td className="py-2 px-3 font-mono text-slate-600">{w.PhoneNo || '—'}</td>
-                                  {isReadyForAcceptance && hasAcceptorAuthorization && (
+                                  {!selectedValidity.isExpired && isReadyForAcceptance && hasAcceptorAuthorization && (
                                     <td className="py-2 px-3 text-right">
                                       <button
                                         type="button"
@@ -2077,55 +2281,213 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                         </div>
                       )}
 
-                      {isReadyForAcceptance && hasAcceptorAuthorization && (
-                        <form onSubmit={handleAddWorker} className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-1">
-                          <select
-                            value={newWorkerType}
-                            onChange={(e) => setNewWorkerType(e.target.value as 'EMP' | 'CONT')}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono font-bold text-slate-800"
-                          >
-                            <option value="EMP">EMP (Company)</option>
-                            <option value="CONT">CONT (Contractor)</option>
-                          </select>
-                          <input
-                            type="text"
-                            placeholder="Worker full name *"
-                            value={newWorkerName}
-                            onChange={(e) => setNewWorkerName(e.target.value)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-                          />
-                          {newWorkerType === 'CONT' ? (
-                            <input
-                              type="text"
-                              placeholder="Contractor company *"
-                              value={newWorkerContractor}
-                              onChange={(e) => setNewWorkerContractor(e.target.value)}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-                            />
-                          ) : (
-                            <input
-                              type="text"
-                              placeholder="Employee ID"
-                              value={newWorkerEmpId}
-                              onChange={(e) => setNewWorkerEmpId(e.target.value)}
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-                            />
+                      {!selectedValidity.isExpired && isReadyForAcceptance && hasAcceptorAuthorization && (
+                        <div className="space-y-3 pt-2 border-t border-slate-100">
+                          {/* 14-Row Crew Ledger Toolbar */}
+                          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-xs font-bold text-slate-800">
+                                  14-Row Crew Input Sheet ({filledCrewSlotsCount} / {crewSlots.length} Filled)
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                Enter up to 14 workers directly in rows 1–14; they will be saved to SAP <code>_Worker</code> automatically when you click <strong>Accept Permit</strong>.
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSetAllCrewType('EMP')}
+                                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-mono text-[10px] font-bold text-slate-700 cursor-pointer"
+                              >
+                                All EMP
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSetAllCrewType('CONT')}
+                                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-mono text-[10px] font-bold text-slate-700 cursor-pointer"
+                              >
+                                All CONT
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowCrewPasteBox((v) => !v)}
+                                className="px-2.5 py-1 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 font-mono text-[10px] font-bold text-teal-800 flex items-center gap-1 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[13px]">content_paste</span>
+                                <span>Paste List</span>
+                              </button>
+                              {filledCrewSlotsCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={handleClearAllCrew}
+                                  className="px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 font-mono text-[10px] font-bold text-rose-700 cursor-pointer"
+                                >
+                                  Clear All
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {showCrewPasteBox && (
+                            <div className="p-3 bg-teal-50/50 border border-teal-200 rounded-xl space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-teal-950">
+                                  Bulk Paste Crew (1 worker per line: Name or Name, Phone, ID/Contractor)
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowCrewPasteBox(false)}
+                                  className="text-[11px] text-slate-500 hover:text-slate-700 cursor-pointer"
+                                >
+                                  Close
+                                </button>
+                              </div>
+                              <textarea
+                                rows={3}
+                                value={crewPasteText}
+                                onChange={(e) => setCrewPasteText(e.target.value)}
+                                placeholder={'RAMESH PATEL, 9876543210, EMP101\nSURESH KUMAR, 9876500001, EMP102'}
+                                className="w-full rounded-lg border border-teal-200 bg-white p-2 font-mono text-xs"
+                              />
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={handleApplyCrewPaste}
+                                  className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-mono text-xs font-bold cursor-pointer"
+                                >
+                                  Fill Empty Rows
+                                </button>
+                              </div>
+                            </div>
                           )}
-                          <input
-                            type="tel"
-                            placeholder="Mobile phone"
-                            value={newWorkerPhone}
-                            onChange={(e) => setNewWorkerPhone(e.target.value)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-                          />
-                          <button
-                            type="submit"
-                            disabled={savingWorker}
-                            className="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-mono font-bold transition disabled:opacity-50 cursor-pointer"
-                          >
-                            {savingWorker ? 'Adding...' : '+ Add Worker'}
-                          </button>
-                        </form>
+
+                          {/* 14-Row Editable Crew Ledger Table */}
+                          <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-xs">
+                            <table className="w-full text-left border-collapse text-xs font-sans">
+                              <thead>
+                                <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-mono text-[10px] uppercase">
+                                  <th className="py-2 px-2.5 w-10 text-center">#</th>
+                                  <th className="py-2 px-2 w-32">Type</th>
+                                  <th className="py-2 px-2 min-w-[170px]">Full Name *</th>
+                                  <th className="py-2 px-2 min-w-[130px]">Phone (Optional)</th>
+                                  <th className="py-2 px-2 min-w-[170px]">Emp ID / Contractor Co.</th>
+                                  <th className="py-2 px-2 w-24">Shift</th>
+                                  <th className="py-2 px-2 w-14 text-center">Clear</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {crewSlots.map((slot, idx) => {
+                                  const isFilled = slot.WorkerName.trim().length > 0;
+                                  const isCont = slot.WorkerTypeCode === 'CONT';
+                                  const phoneStatus = slot.PhoneNo.trim()
+                                    ? validatePhoneNumber(slot.PhoneNo, false)
+                                    : null;
+                                  return (
+                                    <tr
+                                      key={slot.slotNo}
+                                      className={isFilled ? 'bg-teal-50/35 hover:bg-teal-50/60' : 'hover:bg-slate-50/70'}
+                                    >
+                                      <td className="py-1.5 px-2.5 text-center font-mono text-[11px] font-bold text-slate-400">
+                                        {slot.slotNo}
+                                      </td>
+                                      <td className="py-1.5 px-2">
+                                        <select
+                                          aria-label={`Row ${slot.slotNo} worker type`}
+                                          value={slot.WorkerTypeCode}
+                                          onChange={(e) =>
+                                            handleUpdateCrewSlot(idx, { WorkerTypeCode: e.target.value })
+                                          }
+                                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
+                                        >
+                                          <option value="EMP">EMP</option>
+                                          <option value="CONT">CONT</option>
+                                        </select>
+                                      </td>
+                                      <td className="py-1.5 px-2">
+                                        <input
+                                          aria-label={`Row ${slot.slotNo} worker full name`}
+                                          value={slot.WorkerName}
+                                          onChange={(e) =>
+                                            handleUpdateCrewSlot(idx, { WorkerName: e.target.value.toUpperCase() })
+                                          }
+                                          placeholder={`Worker ${slot.slotNo} Full Name`}
+                                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs uppercase"
+                                        />
+                                      </td>
+                                      <td className="py-1.5 px-2">
+                                        <input
+                                          type="tel"
+                                          aria-label={`Row ${slot.slotNo} phone`}
+                                          maxLength={20}
+                                          value={slot.PhoneNo}
+                                          onChange={(e) =>
+                                            handleUpdateCrewSlot(idx, {
+                                              PhoneNo: sanitizePhoneNumber(e.target.value, 20)
+                                            })
+                                          }
+                                          placeholder="10-digit mobile"
+                                          className={`w-full px-2.5 py-1.5 rounded-lg border bg-white font-mono text-xs ${
+                                            phoneStatus && !phoneStatus.isValid
+                                              ? 'border-rose-400 bg-rose-50/40'
+                                              : 'border-slate-200'
+                                          }`}
+                                        />
+                                      </td>
+                                      <td className="py-1.5 px-2">
+                                        {isCont ? (
+                                          <input
+                                            aria-label={`Row ${slot.slotNo} contractor company`}
+                                            value={slot.ContractorName}
+                                            onChange={(e) =>
+                                              handleUpdateCrewSlot(idx, {
+                                                ContractorName: e.target.value.toUpperCase()
+                                              })
+                                            }
+                                            placeholder="Contractor Co. *"
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs uppercase"
+                                          />
+                                        ) : (
+                                          <input
+                                            aria-label={`Row ${slot.slotNo} employee id`}
+                                            value={slot.EmpId}
+                                            onChange={(e) =>
+                                              handleUpdateCrewSlot(idx, { EmpId: e.target.value.toUpperCase() })
+                                            }
+                                            placeholder="Emp ID (Optional)"
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs uppercase"
+                                          />
+                                        )}
+                                      </td>
+                                      <td className="py-1.5 px-2">
+                                        <input
+                                          aria-label={`Row ${slot.slotNo} shift`}
+                                          value={slot.Shift}
+                                          onChange={(e) =>
+                                            handleUpdateCrewSlot(idx, { Shift: e.target.value.toUpperCase() })
+                                          }
+                                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs text-center uppercase"
+                                        />
+                                      </td>
+                                      <td className="py-1.5 px-2 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleClearCrewSlot(idx)}
+                                          disabled={!isFilled && !slot.PhoneNo && !slot.EmpId && !slot.ContractorName}
+                                          className="p-1 text-slate-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
+                                          title={`Clear row ${slot.slotNo}`}
+                                        >
+                                          <span className="material-symbols-outlined text-[15px]">close</span>
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
                       )}
                     </div>
 
@@ -2320,12 +2682,15 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                           </div>
                         )}
 
+                        <PermitValidityBanner validity={selectedValidity} blockedActionLabel="Field Acceptance" />
+
                         {/* Dual Action Execution Grid */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                           <button
                             type="button"
                             disabled={
                               submitting ||
+                              selectedValidity.isExpired ||
                               !isReadyForAcceptance ||
                               !isChecklistComplete ||
                               !isPermitTypeChecklistComplete ||
@@ -2337,7 +2702,9 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                             onClick={handleAcceptPermit}
                             className="py-3 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-md shadow-teal-600/20 transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                             title={
-                              !isReadyForAcceptance
+                              selectedValidity.isExpired
+                                ? `Permit validity ended (${selectedValidity.validToLabel}). Acceptance is locked.`
+                                : !isReadyForAcceptance
                                 ? `Permit is in status ${selectedPermit.Status}. Approvals must be complete (APPR) before acceptance.`
                                 : !hasAcceptorAuthorization
                                 ? `Permit Acceptor role required. Current roles: ${userRoles.join(', ') || 'None'}`
@@ -2354,6 +2721,11 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
                               <>
                                 <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
                                 <span>Submitting to SAP...</span>
+                              </>
+                            ) : selectedValidity.isExpired ? (
+                              <>
+                                <span className="material-symbols-outlined text-[18px]">event_busy</span>
+                                <span>Validity Ended (Locked)</span>
                               </>
                             ) : !isReadyForAcceptance ? (
                               <>
@@ -2390,11 +2762,18 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
 
                           <button
                             type="button"
-                            disabled={submitting || !hasAcceptorAuthorization || !isSelectedInScope}
+                            disabled={
+                              submitting ||
+                              selectedValidity.isExpired ||
+                              !hasAcceptorAuthorization ||
+                              !isSelectedInScope
+                            }
                             onClick={() => setShowRejectModal(true)}
                             className="py-3 px-4 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                             title={
-                              !hasAcceptorAuthorization
+                              selectedValidity.isExpired
+                                ? `Permit validity ended (${selectedValidity.validToLabel}). Rejection is locked.`
+                                : !hasAcceptorAuthorization
                                 ? 'Permit Acceptor authorization required to reject permits'
                                 : 'Reject Permit (.rejectAcceptor)'
                             }

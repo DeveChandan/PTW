@@ -1,6 +1,69 @@
 import type { SapIsolationHeader } from '../../types/isolation.types';
 import schema from '../permitCreateSchema.json';
 
+/**
+ * ELECTRICAL ('ELEC') isolation points do not require Lock / Tag No at creation
+ * (assigned later during isolation approval).
+ * Process/Mechanical ('MECH') and Inhibits & Overrides ('INHOVR') require Lock / Tag No at creation.
+ */
+export function isLockTagRequiredForIsolType(isolType?: string): boolean {
+  return (isolType || '').trim().toUpperCase() !== 'ELEC';
+}
+
+/**
+ * Validates that all non-ELEC isolation points have a Lock / Tag No before creation/save.
+ */
+export function validateIsolationPointsLockTags(
+  points: ReadonlyArray<{ IsolType?: string; LockTagNo?: string; IsolationPoint?: string }>
+): string | null {
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (isLockTagRequiredForIsolType(pt.IsolType) && !(pt.LockTagNo || '').trim()) {
+      const typeLabel = (pt.IsolType || 'MECH').trim().toUpperCase();
+      const namePart = pt.IsolationPoint?.trim() ? ` (${pt.IsolationPoint.trim()})` : '';
+      return `Danger Lock / Tag No is mandatory for ${typeLabel} isolation point #${i + 1}${namePart}.`;
+    }
+  }
+  return null;
+}
+
+export const CLOSED_PERMIT_STATUSES_FOR_DEISOLATION = new Set(['CLSD', 'CLOS', 'REJT', 'CANC']);
+
+/**
+ * Prevents de-isolating/normalizing an isolation certificate when it is linked
+ * to a work permit that is not yet closed (CLSD/CLOS/REJT/CANC).
+ */
+export function canDeisolateForLinkedPermit(
+  permitNo?: string | null,
+  permitStatus?: string | null,
+  loading = false
+): { allowed: boolean; reason?: string } {
+  const cleanPermitNo = (permitNo || '').trim();
+  if (!cleanPermitNo) {
+    return { allowed: true };
+  }
+  if (loading) {
+    return {
+      allowed: false,
+      reason: `Checking linked Permit ${cleanPermitNo} status in SAP before de-isolation...`
+    };
+  }
+  const cleanStatus = (permitStatus || '').trim().toUpperCase();
+  if (!cleanStatus) {
+    return {
+      allowed: false,
+      reason: `Unable to verify status of linked Permit ${cleanPermitNo}. Refresh permit status to confirm it is closed (CLSD) before de-isolating.`
+    };
+  }
+  if (CLOSED_PERMIT_STATUSES_FOR_DEISOLATION.has(cleanStatus)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: `Linked Permit ${cleanPermitNo} is currently ${cleanStatus}. Close the permit (CLSD) before de-isolating.`
+  };
+}
+
 export function prepareIsolationCreate(payload: Partial<SapIsolationHeader>): Record<string, unknown> {
   if (typeof payload.PermitNo !== 'string' || payload.PermitNo.length > 10) throw new Error('Permit number must be at most 10 characters.');
   if (!payload._Item?.length) throw new Error('Add at least one isolation point.');

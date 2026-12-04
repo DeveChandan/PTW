@@ -3044,8 +3044,14 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
                       const templateCopy: PermitDeepInsertResponse = {
                         ...selectedPermit,
                         Permit_No: '',
-                        Status: 'CRTD',
-                        IsTemplate: selectedPermit.IsTemplate === 'X' ? 'X' : ' ',
+                        Status: '',
+                        IsTemplate: ' ',
+                        IsolationNo: '',
+                        IsolationStatus: '',
+                        _Approval: [],
+                        _AuditLog: [],
+                        _GasTest: [],
+                        _Isolation: [],
                         '@odata.etag': undefined
                       };
                       onRevisePermit(templateCopy);

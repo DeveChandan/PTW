@@ -24,7 +24,8 @@ export function SiteProcedureStep({
   startTime,
   onChange,
   onOpenChecklist,
-  checklistProgress
+  checklistProgress,
+  afterSectionD
 }: {
   primary: string;
   plan: SitePlan;
@@ -32,6 +33,7 @@ export function SiteProcedureStep({
   onChange: (plan: SitePlan) => void;
   onOpenChecklist?: (categoryCode: string) => void;
   checklistProgress?: Record<string, { answered: number; total: number; verified: number }>;
+  afterSectionD?: React.ReactNode;
 }) {
   const types = selectedTypes(primary, plan);
 
@@ -645,6 +647,8 @@ export function SiteProcedureStep({
         </div>
       </SectionCard>
 
+      {afterSectionD}
+
       {/* SECTION E: Job & Equipment Preparation */}
       {(() => {
         const prepItems = preparationsFor(types);
@@ -655,25 +659,19 @@ export function SiteProcedureStep({
         const bulkOptions = [
           {
             value: 'YES' as const,
-            label: 'All Reported complete',
+            label: 'All YES',
             activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
             inactiveClass: 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300',
           },
           {
-            value: 'NO' as const,
-            label: 'All Outstanding',
-            activeClass: 'bg-rose-600 text-white border-rose-600 shadow-xs',
-            inactiveClass: 'bg-white text-rose-800 border-rose-200 hover:bg-rose-50 hover:border-rose-300',
-          },
-          {
             value: 'NA' as const,
-            label: 'All Not applicable',
+            label: 'All Not Applicable',
             activeClass: 'bg-slate-700 text-white border-slate-700 shadow-xs',
             inactiveClass: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300',
           },
         ];
 
-        const applyBulkResponse = (response: 'YES' | 'NO' | 'NA') => {
+        const applyBulkResponse = (response: 'YES' | 'NA') => {
           const allAlreadySelected =
             prepItems.length > 0 &&
             prepItems.every((item) => plan.checks[item.code]?.response === response);
@@ -697,7 +695,7 @@ export function SiteProcedureStep({
         theme="rose"
         sectionTag="SECTION E"
         title="Job & Equipment Preparation *"
-        subtitle="“Reported complete” is a requester statement awaiting field verification. All checks must be reviewed (YES, NO, or NA with mandatory justification)."
+        subtitle="All checks must be reviewed (YES, or Not Applicable with mandatory reason)."
         icon="checklist_rtl"
         badge={
           <span
@@ -741,19 +739,13 @@ export function SiteProcedureStep({
             const responseOptions = [
               {
                 value: 'YES' as const,
-                label: 'Reported complete',
+                label: 'YES',
                 activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
                 inactiveClass: 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300',
               },
               {
-                value: 'NO' as const,
-                label: 'Outstanding',
-                activeClass: 'bg-rose-600 text-white border-rose-600 shadow-xs',
-                inactiveClass: 'bg-white text-rose-800 border-rose-200 hover:bg-rose-50 hover:border-rose-300',
-              },
-              {
                 value: 'NA' as const,
-                label: 'Not applicable',
+                label: 'Not Applicable',
                 activeClass: 'bg-slate-700 text-white border-slate-700 shadow-xs',
                 inactiveClass: 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300',
               },
@@ -829,10 +821,10 @@ export function SiteProcedureStep({
                   })}
                 </div>
 
-                {/* Remarks & Evidence Input */}
+                {/* Reason / Remarks Input (always visible; mandatory when Not Applicable) */}
                 <div>
                   <input
-                    aria-label={item.label + ' evidence or reason'}
+                    aria-label={item.label + ' reason or remarks'}
                     className={`ptw-input text-xs ${
                       check.response === 'NA' && !check.remarks.trim()
                         ? 'border-amber-400 focus:border-amber-500 bg-amber-50/20'
@@ -840,8 +832,8 @@ export function SiteProcedureStep({
                     }`}
                     placeholder={
                       check.response === 'NA'
-                        ? 'Mandatory reason why NA *'
-                        : 'Evidence reference / reason / action...'
+                        ? 'Mandatory reason for Not Applicable *'
+                        : 'Remarks / Not Applicable reason (optional)...'
                     }
                     maxLength={255}
                     value={check.remarks}

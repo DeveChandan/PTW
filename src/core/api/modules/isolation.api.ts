@@ -1,7 +1,8 @@
 import { prepareIsolationCreate } from './isolation.validation';
 import { entityKey, WorkflowUnconfirmedError, backendWorkflowApi } from './backendWorkflow.api';
 import { odataClient } from '../odataClient';
-import type { SapIsolationHeader, SapIsolationResponse } from '../../types/isolation.types';
+import schema from '../permitCreateSchema.json';
+import type { SapIsolationHeader, SapIsolationItem, SapIsolationResponse } from '../../types/isolation.types';
 
 export const FALLBACK_ISOLATION_DATA: SapIsolationHeader[] = [];
 
@@ -299,6 +300,73 @@ class IsolationApiService {
       throw reason;
     }
   }
+  public async updateItem(
+    isolationNo: string,
+    itemNo: string | number,
+    payload: Partial<SapIsolationItem>,
+    etag?: string
+  ): Promise<SapIsolationItem> {
+    const rawIso = String(isolationNo ?? '').trim();
+    const rawItem = String(itemNo ?? '').trim();
+    if (!rawIso || !rawItem) {
+      throw new Error('Isolation number and Item number are required to update an isolation point.');
+    }
+    const editableKeys = [
+      'ReferenceType',
+      'ReferenceId',
+      'IsolationPoint',
+      'IsolType',
+      'IsolMethod',
+      'IsolatedState',
+      'DeIsolatedState',
+      'LockTagNo',
+      'Remarks'
+    ] as const;
+    const patchBody: Record<string, string> = {};
+    for (const key of Object.keys(payload) as Array<keyof SapIsolationItem>) {
+      if (!(editableKeys as readonly string[]).includes(String(key))) {
+        throw new Error(`Field "${String(key)}" cannot be edited on an isolation point.`);
+      }
+      const rawVal = payload[key];
+      const val = typeof rawVal === 'string' ? rawVal.trim() : String(rawVal ?? '').trim();
+      const limit = Number((schema.ItemType as unknown as Record<string, { maxLength?: string | null }>)[String(key)]?.maxLength || 255);
+      if (val.length > limit) {
+        throw new Error(`${String(key)} must be at most ${limit} characters.`);
+      }
+      patchBody[String(key)] = key === 'LockTagNo' || key === 'IsolationPoint' ? val.toUpperCase() : val;
+    }
+    if (Object.keys(patchBody).length === 0) {
+      throw new Error('No editable isolation point fields provided.');
+    }
+    const formattedItemNo = /^\d+$/.test(rawItem) ? rawItem.padStart(4, '0') : rawItem;
+    const isoKey = entityKey(rawIso);
+    const itmKey = entityKey(formattedItemNo);
+    const effectiveEtag = etag?.trim() ? etag.trim() : '*';
+    try {
+      const response = await odataClient.patch<SapIsolationItem>(
+        `Item(IsolationNo='${isoKey}',ItemNo='${itmKey}')`,
+        patchBody,
+        effectiveEtag,
+        { headers: { Prefer: 'return=representation' } }
+      );
+      if (response.data?.SAP__Messages?.some(message => (message.numericSeverity || 0) >= 4)) {
+        throw new WorkflowUnconfirmedError('SAP rejected the isolation point update.');
+      }
+      this.clearCache();
+      return {
+        ...(response.data || ({} as SapIsolationItem)),
+        ...patchBody,
+        IsolationNo: rawIso,
+        ItemNo: formattedItemNo
+      } as SapIsolationItem;
+    } catch (reason: any) {
+      if ((!reason.response && !reason.beforeSend) || reason.response?.status >= 500) {
+        throw new WorkflowUnconfirmedError('Isolation point update outcome is unconfirmed. Check SAP before retrying.');
+      }
+      throw reason;
+    }
+  }
+
   public async normalizeItem(
     isolationNo: string,
     itemNo: string | number,

@@ -4,9 +4,8 @@ import type { SapIsolationHeader } from '../types/isolation.types';
 export type Requirement = 'Y' | 'N' | 'X' | ' ' | '';
 export function initialPermitStatus(isolation: string, gas: string): 'INTD' | 'CRTD' {
   if (!['Y', 'N', 'X', ' '].includes(isolation) || !['Y', 'N', 'X', ' '].includes(gas)) throw new Error('Select Yes or No for isolation and gas testing.');
-  const isIsoYes = isolation === 'Y' || isolation === 'X';
   const isGasYes = gas === 'Y' || gas === 'X';
-  return isIsoYes || isGasYes ? 'INTD' : 'CRTD';
+  return isGasYes ? 'INTD' : 'CRTD';
 }
 
 // Gas testing choice serialized as header ABAP flag ('X'/' ') and Safety GREQ row
@@ -25,11 +24,10 @@ export function readGasRequirement(permit: Pick<PermitDeepInsertPayload, '_Safet
 }
 
 /** Backend contract reference; signatures/evidence must be validated by SAP first. */
-export function prerequisiteStatus(isolation: string, gas: string, isolationApproved: boolean, gasApproved: boolean): 'INTD' | 'CRTD' {
+export function prerequisiteStatus(isolation: string, gas: string, _isolationApproved: boolean, gasApproved: boolean): 'INTD' | 'CRTD' {
   initialPermitStatus(isolation, gas);
-  const isIsoYes = isolation === 'Y' || isolation === 'X';
   const isGasYes = gas === 'Y' || gas === 'X';
-  return (isIsoYes && !isolationApproved) || (isGasYes && !gasApproved) ? 'INTD' : 'CRTD';
+  return isGasYes && !gasApproved ? 'INTD' : 'CRTD';
 }
 
 /** Resolves expanded _Isolation records or synthesizes a stub header from PermitInfo.IsolationNo so CertificateActions can load/approve it. */
