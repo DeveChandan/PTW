@@ -201,6 +201,25 @@ interface SapAuthContextType {
   refreshUser: () => Promise<void>;
   getRememberedUserId: () => string;
   skipSessionRestore: () => void;
+  /** Reconnect to SAP; reloads the page for SAP sign-in when the SAP session has ended. */
+  resumeSapSession: () => Promise<boolean>;
+}
+
+/**
+ * Reload the page so SAP ICF / Fiori SSO can sign the user in again. A background
+ * request cannot complete SAP logon; only a page navigation can. Inside the Fiori
+ * launchpad the launchpad itself is reloaded, so it re-authenticates and reopens the app.
+ */
+export function reloadForSapSignIn(): void {
+  try {
+    if (window.top && window.top !== window.self) {
+      window.top.location.reload();
+      return;
+    }
+  } catch {
+    // Cross-origin shell: reload this frame instead.
+  }
+  window.location.reload();
 }
 
 const SapAuthContext = createContext<SapAuthContextType | undefined>(undefined);
@@ -556,6 +575,22 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
     logout();
   };
 
+  /**
+   * "Retry SAP session" in production. If SAP still recognises the session (for example,
+   * only the PTW idle timer fired), reconnect in place and keep the screen as it is.
+   * If the SAP session has ended, retrying the same request can never succeed, so
+   * reload for SAP sign-in; App restores the open module from sessionStorage.
+   */
+  const resumeSapSession = async (): Promise<boolean> => {
+    const client = user?.client || getDefaultSapClient();
+    const identity = await authApi.fetchStartupUser(client).catch(() => null);
+    if (!identity) {
+      reloadForSapSignIn();
+      return false;
+    }
+    return login({ userId: user?.id || '', client, language: user?.language });
+  };
+
   const unlockedModulesList = MODULE_REGISTRY.filter((mod) =>
     user ? user.unlockedModules.includes(mod.id) : false
   );
@@ -584,7 +619,8 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (user) await login({ userId: user.id, client: user.client, language: user.language });
         },
         getRememberedUserId,
-        skipSessionRestore
+        skipSessionRestore,
+        resumeSapSession
       }}
     >
       {children}

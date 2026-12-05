@@ -7,6 +7,8 @@ interface SapReauthModalProps {
   user: SapUser | null;
   onReauth: (password: string) => Promise<boolean>;
   onLogout: () => void;
+  /** Production: reconnect, or reload for SAP sign-in when the SAP session has ended. */
+  onResumeSession: () => Promise<boolean>;
   error?: string | null;
 }
 
@@ -15,6 +17,7 @@ export const SapReauthModal: React.FC<SapReauthModalProps> = ({
   user,
   onReauth,
   onLogout,
+  onResumeSession,
   error: externalError
 }) => {
   const [password, setPassword] = useState('');
@@ -28,13 +31,13 @@ export const SapReauthModal: React.FC<SapReauthModalProps> = ({
       <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
         <section className="bg-white rounded-2xl p-8 max-w-md space-y-4 shadow-2xl border border-slate-200" role="dialog" aria-modal="true" aria-label="SAP session verification">
           <h2 className="text-xl font-bold">Verify your SAP session</h2>
-          <p>Return to SAP Fiori and sign in if requested. Then retry here.</p>
+          <p>Select Retry to reconnect. If your SAP session has ended, the page reloads so SAP can sign you in, and PTW reopens this module. Unsaved changes on this screen will be lost.</p>
           {externalError && <p role="alert">{externalError}</p>}
           <button disabled={isSubmitting} className="bg-blue-700 text-white rounded px-4 py-2"
             onClick={async () => {
               setIsSubmitting(true);
-              try { await onReauth(''); } finally { setIsSubmitting(false); }
-            }}>Retry SAP session</button>
+              try { await onResumeSession(); } finally { setIsSubmitting(false); }
+            }}>{isSubmitting ? 'Checking SAP session...' : 'Retry SAP session'}</button>
           <button className="px-4 py-2" onClick={onLogout}>Sign out of PTW</button>
         </section>
       </div>

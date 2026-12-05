@@ -5,18 +5,22 @@ import { SapLoginPage } from './shared/components/SapLoginPage';
 import { StitchHeader } from './shared/components/StitchHeader';
 import { ModuleLaunchpad } from './features/dashboard/ModuleLaunchpad';
 import { ComingSoonModule } from './shared/components/ComingSoonModule';
-import { PermitProcedureWorkspace } from './features/permits/PermitProcedureWorkspace';
-import { PermitCreateModule } from './features/permits/PermitCreateModule';
-import { PermitDisplayWorkspace } from './features/permits/PermitDisplayWorkspace';
-import { IsolationWorkspace } from './features/isolation/IsolationWorkspace';
-import { GasTesterWorkspace } from './features/gastest/GasTesterWorkspace';
-import { PermitApproverWorkspace } from './features/approvals/PermitApproverWorkspace';
-import { PermitAcceptorWorkspace } from './features/approvals/PermitAcceptorWorkspace';
-import { PermitAreaOperatorWorkspace } from './features/approvals/PermitAreaOperatorWorkspace';
-import { ReportModule } from './features/dashboard/ReportModule';
-import { SafetyMapWorkspace } from './features/map/SafetyMapWorkspace';
-import { AdminWorkspace } from './features/admin/AdminWorkspace';
-import { PermitClosureWorkspace } from './features/closure/PermitClosureWorkspace';
+import {
+  PermitProcedureWorkspace,
+  PermitCreateModule,
+  PermitDisplayWorkspace,
+  IsolationWorkspace,
+  GasTesterWorkspace,
+  PermitApproverWorkspace,
+  PermitAcceptorWorkspace,
+  PermitAreaOperatorWorkspace,
+  ReportModule,
+  SafetyMapWorkspace,
+  AdminWorkspace,
+  PermitClosureWorkspace,
+  WorkspaceFrame,
+  prefetchWorkspaces
+} from './appWorkspaces';
 import { OfflineNotificationBanner } from './shared/components/OfflineNotificationBanner';
 import { SapReauthModal } from './shared/components/SapReauthModal';
 import { AppLoadingScreen } from './shared/components/AppLoadingScreen';
@@ -31,6 +35,7 @@ export const App: React.FC = () => {
     isReauthRequired,
     reauthenticate,
     cancelReauth,
+    resumeSapSession,
     skipSessionRestore,
     error
   } = useSapAuth();
@@ -63,6 +68,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   }, [selectedModule]);
+
+  // Warm the workspace chunks this user can open, after the launchpad has loaded.
+  const unlockedKey = isAuthenticated && user ? user.unlockedModules.join(',') : '';
+  useEffect(() => {
+    if (!unlockedKey) return;
+    return prefetchWorkspaces(unlockedKey.split(',') as ModuleId[]);
+  }, [unlockedKey]);
 
   // 0. Session Restoration Screen (Prevents login flicker on browser reload)
   if (isSessionRestoring) {
@@ -124,6 +136,7 @@ export const App: React.FC = () => {
         user={user}
         onReauth={reauthenticate}
         onLogout={cancelReauth}
+        onResumeSession={resumeSapSession}
         error={error}
       />
 
@@ -172,7 +185,9 @@ export const App: React.FC = () => {
               </button>
             </div>
           </div>
-        ) : selectedModule === 'permit-create' ? (
+        ) : (
+          <WorkspaceFrame key={selectedModule} onBack={() => setSelectedModule(null)}>
+        {selectedModule === 'permit-create' ? (
           <PermitCreateModule
             user={user}
             onBack={() => {
@@ -255,6 +270,8 @@ export const App: React.FC = () => {
               onBack={() => setSelectedModule(null)}
             />
           )
+        )}
+          </WorkspaceFrame>
         )}
       </main>
     </div>

@@ -139,7 +139,7 @@ export default defineConfig(({ mode, command }) => {
       outDir: 'dist',
       // Keep the icon font inside CSS: BSP uploaders can skip or corrupt WOFF2 MIME files.
       assetsInlineLimit: (filePath) =>
-        filePath.replace(/\\/g, '/').endsWith('/material-symbols-outlined.woff2') ? true : undefined,
+        filePath.replace(/\\/g, '/').endsWith('/material-symbols-outlined.subset.woff2') ? true : undefined,
       sourcemap: mode === 'development',
       rollupOptions: {
         output: {

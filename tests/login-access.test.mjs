@@ -137,3 +137,36 @@ test('retired requester role no longer grants module access', async () => {
   assert.equal(await h.context.login({ userId: '' }), true);
   assert.deepEqual(h.session().user.unlockedModules, []);
 });
+
+test('retry after the SAP session ended reloads for SAP sign-in instead of repeating the request', async () => {
+  const h = await harness();
+  let reloads = 0;
+  globalThis.window.location.reload = () => { reloads++; };
+  let profileLookups = 0;
+  h.authApi.fetchUserInfo = async () => { profileLookups++; return []; };
+  h.authApi.fetchStartupUser = async () => null; // SAP answers with its logon page
+  assert.equal(await h.context.resumeSapSession(), false);
+  assert.equal(reloads, 1, 'an ended SAP session needs a page reload; XHR cannot sign in');
+  assert.equal(profileLookups, 0);
+});
+
+test('retry while SAP still knows the session reconnects in place without reloading', async () => {
+  const h = await harness();
+  let reloads = 0;
+  globalThis.window.location.reload = () => { reloads++; };
+  h.authApi.fetchUserRoles = async () => [{ SAP_USER: 'VERTIF-V', PTW_ROLE: 'PTW_ISSU', ACTIVE: 'X' }];
+  assert.equal(await h.context.resumeSapSession(), true);
+  assert.equal(reloads, 0);
+  assert.equal(h.session().user.id, 'VERTIF-V');
+});
+
+test('retry inside the Fiori launchpad reloads the launchpad so it can sign in', async () => {
+  const h = await harness();
+  let topReloads = 0, frameReloads = 0;
+  globalThis.window.location.reload = () => { frameReloads++; };
+  globalThis.window.self = globalThis.window;
+  globalThis.window.top = { location: { reload: () => { topReloads++; } } };
+  h.authApi.fetchStartupUser = async () => null;
+  await h.context.resumeSapSession();
+  assert.deepEqual({ topReloads, frameReloads }, { topReloads: 1, frameReloads: 0 });
+});

@@ -33,16 +33,23 @@ test('icons ship locally and asset URLs stay inside the nested BSP application',
   const htmlPaths = [...html.matchAll(/(?:src|href)="(\.\/assets\/[^"?]+)"/g)]
     .map(match => [match[1], base]);
   assert.ok(htmlPaths.length >= 2);
-  const sourceFont = await readFile(resolve('src/assets/fonts/material-symbols-outlined.woff2'));
+  const sourceFont = await readFile(resolve('src/assets/fonts/material-symbols-outlined.subset.woff2'));
+  // Workspace chunks may carry their own small CSS; the icon font belongs in the entry CSS.
   for (const name of assets.filter(name => name.endsWith('.css'))) {
     const css = await readFile(resolve(dist, 'assets', name), 'utf8');
+    assert.doesNotMatch(css, /url\(["']?(?!data:)[^\)"']+\.woff2/);
+  }
+  const entryCss = htmlPaths.map(([path]) => path).filter(path => path.endsWith('.css'));
+  assert.equal(entryCss.length, 1, 'index.html should link exactly one stylesheet');
+  for (const path of entryCss) {
+    const css = await readFile(resolve(dist, path), 'utf8');
     assert.match(css, /font-family:["']?Material Symbols Outlined/);
     assert.match(css, /font-feature-settings:["']liga["']/);
     const embeddedFont = css.match(/url\(["']?data:font\/woff2;base64,([A-Za-z0-9+/=]+)["']?\)/);
     assert.ok(embeddedFont, 'Icon font must be embedded, with no separate SAP font request');
     assert.deepEqual(Buffer.from(embeddedFont[1], 'base64'), sourceFont,
-      'Embedded font must preserve the complete source font, including dynamic icons');
-    assert.doesNotMatch(css, /url\(["']?(?!data:)[^\)"']+\.woff2/);
+      'Embedded font must be the generated icon subset (coverage: tests/icon-font-subset.test.mjs)');
+    assert.ok(css.length < 400_000, `CSS is ${css.length} bytes; the full icon font may be embedded again`);
   }
   for (const [path, parent] of htmlPaths) {
     const url = new URL(path, parent);

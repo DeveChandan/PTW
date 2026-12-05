@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 
 export const SapLoginPage: React.FC = () => {
-  const { login, loading, error, getRememberedUserId } = useSapAuth();
+  const { login, loading, error, getRememberedUserId, resumeSapSession } = useSapAuth();
 
   const [userId, setUserId] = useState<string>('');
   const [password, setPassword] = useState<string>('');
@@ -42,7 +42,7 @@ export const SapLoginPage: React.FC = () => {
           <p role="alert">{error || 'Open this application from SAP Fiori using your signed-in SAP account.'}</p>
           <p>After signing in to SAP Fiori, retry to verify your PTW access.</p>
           <button className="bg-blue-700 text-white rounded-lg px-4 py-2" disabled={loading}
-            onClick={() => void login({ userId: '' })}>
+            onClick={() => void resumeSapSession()}>
             {loading ? 'Verifying SAP access...' : 'Retry SAP session'}
           </button>
         </section>
