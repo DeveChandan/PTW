@@ -1093,6 +1093,13 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
             <span>APPROVED</span>
           </span>
         );
+      case 'ACCP':
+        return (
+          <span className={`inline-flex items-center gap-1.5 ${compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'} rounded-full font-bold font-mono bg-blue-100/90 text-blue-800 border border-blue-300 shadow-xs`}>
+            <span className="material-symbols-outlined text-[14px] shrink-0 text-blue-700">assignment_turned_in</span>
+            <span>ACCEPTED (ACCP)</span>
+          </span>
+        );
       case 'INTD':
         return (
           <span className={`inline-flex items-center gap-1.5 ${compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'} rounded-full font-bold font-mono bg-indigo-100/90 text-indigo-800 border border-indigo-300 shadow-xs`}>
@@ -4900,7 +4907,7 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
 
                 {(() => {
                   const approvals = selectedPermit._Approval || [];
-                  const isFullyApproved = selectedPermit.Status === 'APPR' || selectedPermit.Status === 'ISSU' || selectedPermit.Status === 'ACTV' || selectedPermit.Status === 'CLSD';
+                  const isFullyApproved = ['APPR', 'ACCP', 'ISSU', 'ACTV', 'ACCL', 'AROP', 'CLSD', 'CLOS'].includes(selectedPermit.Status);
 
                   const activeApprovals = getActiveCycleApprovals(approvals, selectedPermit.Status);
 
@@ -5879,86 +5886,178 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
           {/* ========================================================================= */}
           {activeTab === 'renewals_audit' && (
             <div className="space-y-4">
-              {/* Shift Renewals */}
-              <SectionCard
-                theme="indigo"
-                sectionTag="SECTION N.1"
-                title="Shift renewals"
-                subtitle="Formal shift handover and validity extension records."
-                icon="update"
-                badge={
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                      {selectedPermit._ShiftRenewal?.length || 0} Records
-                    </span>
-                    {!['CLSD', 'CLOS', 'CANC', 'REJT', 'REJC'].includes(selectedPermit.Status) && (
-                      <button
-                        type="button"
-                        disabled={loadingDetail || updatingPrereq}
-                        onClick={() => setShowRenewalModal(true)}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center gap-1 disabled:opacity-50"
-                      >
-                        <span className="material-symbols-outlined text-[14px]">add</span>
-                        <span>Renew Shift</span>
-                      </button>
-                    )}
-                  </div>
-                }
-              >
-                {!selectedPermit._ShiftRenewal || selectedPermit._ShiftRenewal.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400 space-y-2">
-                    <p>No shift renewals recorded.</p>
-                    {!['CLSD', 'CLOS', 'CANC', 'REJT', 'REJC'].includes(selectedPermit.Status) && (
-                      <button
-                        type="button"
-                        disabled={loadingDetail || updatingPrereq}
-                        onClick={() => setShowRenewalModal(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100 transition-colors"
-                      >
-                        <span className="material-symbols-outlined text-[15px]">update</span>
-                        <span>Record Shift Renewal</span>
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-mono text-[10px]">
-                          <th className="p-2.5">Renewal #</th>
-                          <th className="p-2.5">Shift Transition</th>
-                          <th className="p-2.5">Previous → New Validity (IST)</th>
-                          <th className="p-2.5">Requested By</th>
-                          <th className="p-2.5">Approved By</th>
-                          <th className="p-2.5">Status</th>
-                          <th className="p-2.5">Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {selectedPermit._ShiftRenewal.map((r, i) => (
-                          <tr key={r.RenewalNo || i} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-mono text-slate-500">{r.RenewalNo || i + 1}</td>
-                            <td className="p-2.5 font-mono">
-                              <span className="text-slate-500">{r.PreviousShift || '—'}</span>
-                              <span className="mx-1 text-slate-400">→</span>
-                              <span className="font-bold text-slate-900">{r.NewShift}</span>
-                            </td>
-                            <td className="p-2.5 font-mono text-slate-700">
-                              <span className="text-slate-400">{r.PreviousValidToD || '—'} {r.PreviousValidToT || ''}</span>
-                              <span className="mx-1 text-slate-400">→</span>
-                              <span className="font-semibold text-indigo-800">{r.NewValidToD} {r.NewValidToT}</span>
-                            </td>
-                            <td className="p-2.5 font-mono">{r.RequestedBy || '—'}</td>
-                            <td className="p-2.5 font-mono">{r.ApprovedBy || '—'}</td>
-                            <td className="p-2.5 font-bold text-emerald-700">{r.Status}</td>
-                            <td className="p-2.5 text-slate-600">{r.Reason || '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </SectionCard>
+              {(() => {
+                const allShiftRows = selectedPermit._ShiftRenewal || [];
+                const isHandoverRow = (status?: string | null) =>
+                  ['HO_PENDING', 'HO_DONE'].includes((status || '').trim().toUpperCase());
+                const renewalRows = allShiftRows.filter((r) => !isHandoverRow(r.Status));
+                const handoverRows = allShiftRows.filter((r) => isHandoverRow(r.Status));
+                const formatHoTs = (raw?: string | null) => {
+                  if (!raw || !raw.trim()) return '';
+                  const parsed = Date.parse(raw.trim());
+                  if (!Number.isFinite(parsed)) return raw.trim();
+                  const ist = new Date(parsed + 330 * 60000);
+                  return `${ist.toISOString().slice(0, 10)} ${ist.toISOString().slice(11, 19)} IST`;
+                };
+                return (
+                  <>
+                    {/* Permit Renewals (Validity Extensions) */}
+                    <SectionCard
+                      theme="indigo"
+                      sectionTag="SECTION N.1"
+                      title="Permit renewals (Validity extensions)"
+                      subtitle="Formal shift validity extension records (Status: RENEWED)."
+                      icon="update"
+                      badge={
+                        <div className="flex items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {renewalRows.length} Renewals
+                          </span>
+                          {!['CLSD', 'CLOS', 'CANC', 'REJT', 'REJC'].includes(selectedPermit.Status) && (
+                            <button
+                              type="button"
+                              disabled={loadingDetail || updatingPrereq}
+                              onClick={() => setShowRenewalModal(true)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">add</span>
+                              <span>Renew Shift</span>
+                            </button>
+                          )}
+                        </div>
+                      }
+                    >
+                      {renewalRows.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400 space-y-2">
+                          <p>No permit validity renewals recorded.</p>
+                          {!['CLSD', 'CLOS', 'CANC', 'REJT', 'REJC'].includes(selectedPermit.Status) && (
+                            <button
+                              type="button"
+                              disabled={loadingDetail || updatingPrereq}
+                              onClick={() => setShowRenewalModal(true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">update</span>
+                              <span>Record Permit Renewal</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-mono text-[10px]">
+                                <th className="p-2.5">Renewal #</th>
+                                <th className="p-2.5">Shift Transition</th>
+                                <th className="p-2.5">Previous → New Validity (IST)</th>
+                                <th className="p-2.5">Requested By</th>
+                                <th className="p-2.5">Approved By</th>
+                                <th className="p-2.5">Status</th>
+                                <th className="p-2.5">Reason</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {renewalRows.map((r, i) => (
+                                <tr key={r.RenewalNo || i} className="hover:bg-slate-50">
+                                  <td className="p-2.5 font-mono text-slate-500">{r.RenewalNo || i + 1}</td>
+                                  <td className="p-2.5 font-mono">
+                                    <span className="text-slate-500">{r.PreviousShift || '—'}</span>
+                                    <span className="mx-1 text-slate-400">→</span>
+                                    <span className="font-bold text-slate-900">{r.NewShift || '—'}</span>
+                                  </td>
+                                  <td className="p-2.5 font-mono text-slate-700">
+                                    <span className="text-slate-400">{r.PreviousValidToD || '—'} {r.PreviousValidToT || ''}</span>
+                                    <span className="mx-1 text-slate-400">→</span>
+                                    <span className="font-semibold text-indigo-800">{r.NewValidToD} {r.NewValidToT}</span>
+                                  </td>
+                                  <td className="p-2.5 font-mono">{r.RequestedBy || '—'}</td>
+                                  <td className="p-2.5 font-mono">{r.ApprovedBy || '—'}</td>
+                                  <td className="p-2.5">
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                      {r.Status || 'RENEWED'}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 text-slate-600">{r.Reason || '—'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </SectionCard>
+
+                    {/* Shift Handovers (Issuer & Area Operator Sign-Off) */}
+                    <SectionCard
+                      theme="blue"
+                      sectionTag="SECTION N.2"
+                      title="Shift handovers (Issuer & Area Operator)"
+                      subtitle="Active shift handover sign-off records (HO_PENDING / HO_DONE)."
+                      icon="sync"
+                      badge={
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-50 text-cyan-800 border border-cyan-200">
+                          {handoverRows.length} Handovers
+                        </span>
+                      }
+                    >
+                      {handoverRows.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400">
+                          No shift handover sign-offs recorded for this permit yet.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-mono text-[10px]">
+                                <th className="p-2.5">Handover #</th>
+                                <th className="p-2.5">Shift</th>
+                                <th className="p-2.5">Issuer Signed (By / Time)</th>
+                                <th className="p-2.5">Area Operator Signed (By / Time)</th>
+                                <th className="p-2.5">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {handoverRows.map((r, i) => {
+                                const done = (r.Status || '').trim().toUpperCase() === 'HO_DONE';
+                                return (
+                                  <tr key={r.RenewalNo || i} className="hover:bg-slate-50">
+                                    <td className="p-2.5 font-mono text-slate-500">{r.RenewalNo || i + 1}</td>
+                                    <td className="p-2.5 font-mono">
+                                      <span className="text-slate-500">{r.PreviousShift || '—'}</span>
+                                      <span className="mx-1 text-slate-400">→</span>
+                                      <span className="font-bold text-slate-900">{r.NewShift || '—'}</span>
+                                    </td>
+                                    <td className="p-2.5 font-mono text-slate-700">
+                                      <div className="font-semibold text-slate-900">{r.IssuerSignedBy || '—'}</div>
+                                      {r.IssuerSignedAt && (
+                                        <div className="text-[10px] text-slate-500">{formatHoTs(r.IssuerSignedAt)}</div>
+                                      )}
+                                    </td>
+                                    <td className="p-2.5 font-mono text-slate-700">
+                                      <div className="font-semibold text-slate-900">{r.AreaOpSignedBy || '—'}</div>
+                                      {r.AreaOpSignedAt && (
+                                        <div className="text-[10px] text-slate-500">{formatHoTs(r.AreaOpSignedAt)}</div>
+                                      )}
+                                    </td>
+                                    <td className="p-2.5">
+                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                                        done
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                      }`}>
+                                        {done ? 'HO_DONE · Handover complete' : r.Status || 'HO_PENDING'}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </SectionCard>
+                  </>
+                );
+              })()}
 
               {/* Full Audit Trail */}
               {(() => {

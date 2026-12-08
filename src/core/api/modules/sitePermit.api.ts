@@ -934,6 +934,49 @@ export const sitePermitApi = {
     this.invalidatePlantSummaryCache();
     this.invalidateCountCache();
     return created;
+  },
+
+  /**
+   * Fetches the latest shift handover row (HO_PENDING or HO_DONE) for an active permit.
+   * Normal renewals use Status = 'RENEWED' and are intentionally excluded.
+   */
+  async getLatestShiftHandover(permitNo: string): Promise<ShiftRenewalRecord | null> {
+    const cleanNo = (permitNo || '').trim().replace(/^'|'$/g, '');
+    if (!cleanNo) return null;
+    const escapedNo = cleanNo.replace(/'/g, "''");
+    const query = buildODataQuery({
+      $filter: `PermitNo eq '${escapedNo}' and (Status eq 'HO_PENDING' or Status eq 'HO_DONE')`,
+      $orderby: 'RenewalNo desc',
+      $top: 1,
+      $select: ['RenewalNo', 'Status', 'IssuerSignedBy', 'IssuerSignedAt', 'AreaOpSignedBy', 'AreaOpSignedAt']
+    });
+    const res = await odataClient.get<{ value?: ShiftRenewalRecord[] }>(`${ODATA_ENTITIES.SHIFT_RENEWAL}${query}`);
+    const rows = Array.isArray(res.data?.value) ? res.data.value : [];
+    return rows[0] ?? null;
+  },
+
+  /**
+   * Records a shift handover signature for the logged-in user and refreshes the latest handover row.
+   * POST /PermitInfo(Permit_No='<PermitNo>')/com.sap.gateway.srvd_a2x.zptw_services.v0001.signShiftHandover
+   */
+  async signShiftHandover(
+    permitNo: string,
+    signerRole: 'ISSUER' | 'AREA_OP'
+  ): Promise<ShiftRenewalRecord | null> {
+    const cleanNo = (permitNo || '').trim().replace(/^'|'$/g, '');
+    if (!cleanNo) {
+      throw new Error('Valid permit number is required to sign shift handover.');
+    }
+    if (signerRole !== 'ISSUER' && signerRole !== 'AREA_OP') {
+      throw new Error('SignerRole must be ISSUER or AREA_OP.');
+    }
+    const key = encodeURIComponent(literal(cleanNo)).replace(/'/g, '%27');
+    const url = `${ODATA_ENTITIES.PERMIT_INFO}(Permit_No='${key}')/${ODATA_ACTIONS.SIGN_SHIFT_HANDOVER}`;
+    await odataClient.post(url, { SignerRole: signerRole });
+    this.invalidatePermitCache(cleanNo);
+    this.invalidatePlantSummaryCache();
+    this.invalidateCountCache();
+    return this.getLatestShiftHandover(cleanNo);
   }
 };
 

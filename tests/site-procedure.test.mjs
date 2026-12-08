@@ -9,7 +9,7 @@ const result = await build({
 });
 const compiled = { exports: {} };
 new Function('require', 'module', 'exports', result.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { emptySitePlan, sitePlanRows, preparePermitCreate, preparationsFor, PERMIT_CATEGORIES, approvalGuidance, getPermitValidityState, formatValidityDuration, sitePermitApi, gasTesterApi, auditLogApi, odataClient } = compiled.exports;
+const { emptySitePlan, sitePlanRows, preparePermitCreate, preparationsFor, PERMIT_CATEGORIES, approvalGuidance, getPermitValidityState, formatValidityDuration, sitePermitApi, gasTesterApi, auditLogApi, odataClient, toNatwCode, toEquipCode, toSapPermitType } = compiled.exports;
 const completePlan = () => ({
   ...emptySitePlan(),
   nature: ['Welding'],
@@ -48,7 +48,19 @@ function payload(primary = 'HOT', plan = completePlan()) {
       return rig || resc || '';
     })(),
     _Worker: [{ WorkerName: 'Worker', WorkerTypeCode: 'EMP', EmpId: 'W1' }], _HazardControl: [{ HazardDesc: 'Stored energy', ControlDesc: 'Isolate' }],
-    _Isolation: [], _Safety: sitePlanRows(primary, plan)
+    _Isolation: [],
+    _WorkType: [primary, ...plan.additionalTypes].map((t, i) => ({ ItemNo: String(i + 1), WorkType: toSapPermitType(t) })),
+    _NATW: plan.nature.map((n, i) => {
+      const isOther = n === 'Other' && Boolean((plan.fields.OTHER_NATURE || '').trim());
+      const desc = isOther ? `Other: ${plan.fields.OTHER_NATURE.trim()}` : n;
+      return { ItemNo: String(i + 1), NatwCode: toNatwCode(n), NatwDesc: desc, OtherText: isOther ? plan.fields.OTHER_NATURE.trim() : '' };
+    }),
+    _Equipment: plan.tools.map((t, i) => {
+      const isOther = t === 'Other' && Boolean((plan.fields.OTHER_TOOLS || '').trim());
+      const desc = isOther ? `Other: ${plan.fields.OTHER_TOOLS.trim()}` : t;
+      return { ItemNo: String(i + 1), EquipCode: toEquipCode(t), EquipDesc: desc, OtherText: isOther ? plan.fields.OTHER_TOOLS.trim() : '' };
+    }),
+    _Safety: sitePlanRows(primary, plan)
   };
 }
 
@@ -81,7 +93,8 @@ test('every procedure category and combined work fits the SAP creation schema wi
     const body = preparePermitCreate(payload(category.code, plan));
     assert.equal(body.Status, 'INTD');
     assert.ok(body._Safety.some(row => row.ItemCode === 'DOCV'));
-    assert.equal(body._Safety.find(row => row.ItemCode === 'JSA1').ReferenceNo, 'JSA-001');
+    assert.ok(!body._Safety.some(row => row.ItemCode === 'JSA1'));
+    assert.ok(body._Safety.some(row => row.ItemCode === 'DRAW'));
     assert.ok(body._Safety.some(row => row.ItemCode === 'FC02'));
     assert.ok(body._Safety.every(row => row.VerifiedBy === '' && row.VerifiedAt === null));
     assert.equal(new Set(body._Safety.map(row => row.ItemNo)).size, body._Safety.length);
@@ -125,8 +138,10 @@ test('primary permit type and multiple additional work categories are mapped to 
   ]);
 
   // Explicit payload._WorkType takes precedence with sequential SeqNo
+  const elecPlan = completePlan();
+  elecPlan.additionalTypes = ['ELEC'];
   const explicitBody = preparePermitCreate({
-    ...payload('COLD', singlePlan),
+    ...payload('COLD', elecPlan),
     _WorkType: [
       { WorkType: 'COLD' },
       { WorkType: 'ELEC' }
@@ -220,12 +235,9 @@ test('compliance checklist responses across categories are validated and seriali
 test('initial site validity checks eight-hour and actual shift boundaries, including midnight', () => {
   assert.doesNotThrow(() => preparePermitCreate(payload()));
   assert.throws(() => preparePermitCreate({ ...payload(), ValidToT: '16:01' }), /eight hours/);
-  const early = completePlan(); early.fields.SHFT = '2099-01-01T15:45';
-  assert.throws(() => preparePermitCreate(payload('HOT', early)), /shift end/);
-  const overnight = completePlan(); overnight.fields.SHFT = '2099-01-02T06:00';
+  const overnight = completePlan();
   assert.doesNotThrow(() => preparePermitCreate({ ...payload('HOT', overnight), ValidFromT: '22:00', ValidToD: '2099-01-02', ValidToT: '06:00' }));
-  overnight.fields.SHFT = '2099-02-30T06:00';
-  assert.throws(() => preparePermitCreate(payload('HOT', overnight)), /valid site times/);
+  assert.throws(() => preparePermitCreate({ ...payload('HOT', overnight), ValidFromT: '22:00', ValidToD: '2099-02-30', ValidToT: '06:00' }), /valid/);
 });
 
 test('combined activities cannot bypass gas interval or isolation planning checks', () => {
@@ -235,12 +247,12 @@ test('combined activities cannot bypass gas interval or isolation planning check
   assert.equal(preparePermitCreate({ ...payload(), _Isolation: [] }).Status, 'INTD');
 });
 
-test('issuer separation, optional JSA reference, mandatory scope and NA reasons are checked', () => {
-  const plan = completePlan(); plan.fields.ACCP = 'issuer';
-  assert.throws(() => preparePermitCreate(payload('HOT', plan)), /different people/);
-  plan.fields.ACCP = 'OTHER'; plan.fields.JSA1 = '';
-  // JSA document reference (JSA1) is now optional
-  assert.doesNotThrow(() => preparePermitCreate(payload('HOT', plan)));
+test('optional JSA reference, mandatory scope and NA reasons are checked without sending Section D to _Safety', () => {
+  const plan = completePlan();
+  plan.fields.JSA1 = '';
+  // JSA document reference (JSA1) is optional and Section D is not sent to _Safety
+  const prepared = preparePermitCreate(payload('HOT', plan));
+  assert.ok(!prepared._Safety.some(r => r.ItemCode === 'JSA1' || r.ItemCode === 'ISSR' || r.ItemCode === 'ACCP'));
   plan.checks.F004 = { response: 'NA', remarks: '' };
   assert.throws(() => preparePermitCreate(payload('HOT', plan)), /not applicable/);
   plan.checks.F004.remarks = 'No process equipment opened';
@@ -248,10 +260,14 @@ test('issuer separation, optional JSA reference, mandatory scope and NA reasons 
   assert.throws(() => preparePermitCreate({ ...payload(), AreaLoc: '' }), /work area/);
 });
 
-test('changing category excludes obsolete conditional data but preserves shared preparation', () => {
+test('changing category excludes obsolete conditional data and omits TYPE/NATR/TOOL/Section D/header duplicates from _Safety', () => {
   const plan = completePlan(); plan.fields.STBY = 'Standby A'; plan.checks.FC02 = { response: 'YES', remarks: 'Entry plan ready' };
-  assert.ok(sitePlanRows('CONF', plan).some(row => row.ItemCode === 'STBY'));
-  assert.ok(!sitePlanRows('COLD', plan).some(row => row.ItemCode === 'STBY' || row.ItemCode === 'FC02'));
+  const confRows = sitePlanRows('CONF', plan);
+  assert.ok(confRows.some(row => row.ItemCode === 'FC02'));
+  assert.ok(confRows.some(row => row.ItemCode === 'RESC'));
+  assert.ok(!sitePlanRows('COLD', plan).some(row => row.ItemCode === 'RESC' || row.ItemCode === 'FC02'));
+  const excludedCodes = new Set(['TYPE', 'NATR', 'TOOL', 'FWNM', 'FWCT', 'SBNM', 'SBCT', 'FWAT', 'STBY', 'JSA1', 'JSA2', 'SHFT', 'ISSR', 'ACCP', 'OPER', 'AP01', 'AP02', 'AP03', 'DIST']);
+  assert.ok(!confRows.some(row => excludedCodes.has(row.ItemCode)));
   assert.ok(preparationsFor(['COLD']).some(row => row.code === 'F001'));
 });
 
@@ -456,7 +472,7 @@ test('nature of work and tools/equipment are serialized into SAP child tables _N
   assert.equal(explicitBody._Equipment[0].OtherText, 'Inverter 400A');
 });
 
-test('other checkboxes in nature and tools capture user input into OtherText and _Safety', () => {
+test('other checkboxes in nature and tools capture user input into OtherText without duplicating into _Safety', () => {
   const plan = completePlan();
   plan.nature = ['Welding', 'Other'];
   plan.tools = ['Welding machine', 'Other'];
@@ -479,9 +495,8 @@ test('other checkboxes in nature and tools capture user input into OtherText and
   assert.equal(otherEquip.OtherText, 'Special diamond wire cutter');
   assert.equal(otherEquip.EquipDesc, 'Other: Special diamond wire cutter');
 
-  // Verify _Safety row contains the specific user input
-  assert.ok(body._Safety.some(s => s.ItemCode === 'NATR' && s.Remarks === 'Other: Refractory lining repair'));
-  assert.ok(body._Safety.some(s => s.ItemCode === 'TOOL' && s.Remarks === 'Other: Special diamond wire cutter'));
+  // Verify _Safety does NOT duplicate NATR or TOOL rows (stored in _NATW and _Equipment instead)
+  assert.ok(!body._Safety.some(s => s.ItemCode === 'NATR' || s.ItemCode === 'TOOL'));
 });
 
 test('legacy gas writes cannot silently persist a manufactured pass flag', async () => {
@@ -613,13 +628,11 @@ test('AuditLog is queried directly from standalone AuditLog entity set and sorte
   }
 });
 
-test('Section D reference fields mapping to _Safety.ReferenceNo reject values over 30 characters with specific field identification', () => {
+test('non-Section-D reference fields mapping to _Safety.ReferenceNo reject values over 30 characters and Section D fields are omitted from _Safety', () => {
   const plan = completePlan();
   plan.fields.JSA1 = 'JSA-DOCUMENT-REFERENCE-EXCEEDING-30';
-  assert.throws(
-    () => preparePermitCreate(payload('HOT', plan)),
-    /Signed JSA document reference \(JSA1\) ReferenceNo must be at most 30 characters/
-  );
+  const preparedWithLongJsa = preparePermitCreate(payload('HOT', plan));
+  assert.ok(!preparedWithLongJsa._Safety.some(r => r.ItemCode === 'JSA1'));
 
   const drawPlan = completePlan();
   drawPlan.fields.DRAW = 'ISO-DRAWING-REFERENCE-LONGER-THAN-30-CHARS';
@@ -629,8 +642,8 @@ test('Section D reference fields mapping to _Safety.ReferenceNo reject values ov
   );
 
   const okPlan = completePlan();
-  okPlan.fields.JSA1 = '123456789012345678901234567890'; // exactly 30 chars
-  assert.doesNotThrow(() => preparePermitCreate(payload('HOT', okPlan)));
+  okPlan.fields.DRAW = '123456789012345678901234567890'; // exactly 30 chars
+  assert.doesNotThrow(() => preparePermitCreate(payload('LINE', okPlan)));
 
   // RESC supports up to 255 characters in _Safety.Remarks (with header RiggingPlanRescuePlan capped at 100 chars)
   const longRescuePlan = completePlan();
@@ -667,6 +680,62 @@ test('getPermitValidityState accurately detects expired, expiring soon, valid, a
   assert.equal(unknown.severity, 'unknown');
 
   assert.equal(formatValidityDuration(90 * 60 * 1000), '1h 30m');
+});
+
+test('shift handover API fetches HO_PENDING/HO_DONE rows and posts SignerRole to signShiftHandover', async () => {
+  const originalGet = odataClient.get;
+  const originalPost = odataClient.post;
+  const calls = [];
+  try {
+    odataClient.get = async (url) => {
+      calls.push({ method: 'GET', url });
+      return {
+        data: {
+          value: [
+            {
+              RenewalNo: '0002',
+              Status: 'HO_DONE',
+              IssuerSignedBy: 'ISSU01',
+              IssuerSignedAt: '2026-12-05T10:30:00Z',
+              AreaOpSignedBy: 'AOPR01',
+              AreaOpSignedAt: '2026-12-05T10:32:00Z'
+            }
+          ]
+        }
+      };
+    };
+    odataClient.post = async (url, body) => {
+      calls.push({ method: 'POST', url, body });
+      return { data: {} };
+    };
+
+    const result = await sitePermitApi.signShiftHandover('0000000123', 'AREA_OP');
+    assert.equal(result?.Status, 'HO_DONE');
+    assert.equal(result?.AreaOpSignedBy, 'AOPR01');
+
+    const postCall = calls.find((c) => c.method === 'POST');
+    assert.ok(postCall);
+    assert.equal(
+      postCall.url,
+      "PermitInfo(Permit_No='0000000123')/com.sap.gateway.srvd_a2x.zptw_services.v0001.signShiftHandover"
+    );
+    assert.deepEqual(postCall.body, { SignerRole: 'AREA_OP' });
+
+    const getCall = calls.find((c) => c.method === 'GET');
+    assert.ok(getCall);
+    assert.match(getCall.url, /ShiftRenewal\?/);
+    assert.match(getCall.url, /HO_PENDING/);
+    assert.match(getCall.url, /HO_DONE/);
+    assert.match(getCall.url, /RenewalNo%20desc|RenewalNo\+desc/);
+
+    await assert.rejects(
+      () => sitePermitApi.signShiftHandover('0000000123', 'INVALID'),
+      /SignerRole must be ISSUER or AREA_OP/
+    );
+  } finally {
+    odataClient.get = originalGet;
+    odataClient.post = originalPost;
+  }
 });
 
 

@@ -359,11 +359,18 @@ test('blank reference permit create allows empty Aufnr/Qmnum/Auart/Qmtxt when op
     Qmdat: null,
     PmBasicStartD: null,
     Werks: '1002',
+    Arbpl: 'DMEC-CA',
     CreatorComment: 'Blank Permit (No SAP Order / Notification Ref)'
   };
 
   // Without explicit allowBlankReference option, missing order/notification still throws
   assert.throws(() => preparePermitCreate(blankPermit), /Select a real SAP order or notification/);
+
+  // With allowBlankReference: true but missing Arbpl, mandatory Work Center throws
+  assert.throws(
+    () => preparePermitCreate({ ...blankPermit, Arbpl: '' }, { allowBlankReference: true }),
+    /Work Center \(Arbpl\) is mandatory for blank permits/
+  );
 
   // With allowBlankReference: true, blank references succeed while leaving Auart & Qmtxt blank
   const body = preparePermitCreate(blankPermit, { allowBlankReference: true });

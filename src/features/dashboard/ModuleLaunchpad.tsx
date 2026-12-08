@@ -21,6 +21,7 @@ const MODULE_DOMAINS: Record<ModuleId, { domain: 'PERMITS' | 'ISOLATION' | 'CLEA
   'permit-approver': { domain: 'CLEARANCES', badge: 'Level 1-3 Review' },
   'permit-issuer': { domain: 'CLEARANCES', badge: 'Section K Acceptance' },
   'permit-area-owner': { domain: 'CLEARANCES', badge: 'Area Authority' },
+  'shift-handover': { domain: 'CLEARANCES', badge: 'Active Shift Sign-Off' },
   'permit-closure': { domain: 'CLEARANCES', badge: 'Handover & CLSD' },
   report: { domain: 'SYSTEM', badge: 'Analytics & Audit' },
   'safety-map': { domain: 'SYSTEM', badge: 'Plot Plan Layout' },
@@ -138,6 +139,18 @@ const MODULE_THEMES: Record<
     accentGradient: 'from-indigo-400 via-indigo-600 to-indigo-700',
     kpiValue: 'Area Clearance',
     kpiLabel: 'Field Verification & SAP Sign-off'
+  },
+  'shift-handover': {
+    cardBg: 'bg-gradient-to-br from-white via-[#f5fcff] to-cyan-50/70',
+    cardBorder: 'border-cyan-200/90 hover:border-cyan-400',
+    cardShadow: 'shadow-[0_1px_3px_0_rgba(15,23,42,0.04),0_8px_20px_-4px_rgba(8,145,178,0.1),inset_0_1px_0_0_rgba(255,255,255,1)] hover:shadow-[0_16px_32px_-6px_rgba(8,145,178,0.18),0_4px_12px_rgba(15,23,42,0.04),inset_0_1px_0_0_rgba(255,255,255,1)]',
+    iconBg: 'bg-gradient-to-br from-cyan-50 to-white text-cyan-700 border-cyan-200/90 shadow-[0_2px_6px_rgba(8,145,178,0.15),inset_0_1px_0_rgba(255,255,255,0.9)]',
+    text: 'text-cyan-800',
+    border: 'border-cyan-200',
+    accent: 'bg-cyan-600',
+    accentGradient: 'from-cyan-400 via-cyan-600 to-cyan-700',
+    kpiValue: 'ACTV Handover',
+    kpiLabel: 'Issuer & Area Operator Sign-Off'
   },
   'permit-holder': {
     cardBg: 'bg-gradient-to-br from-white via-[#faf7ff] to-purple-50/70',

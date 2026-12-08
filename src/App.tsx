@@ -14,6 +14,7 @@ import {
   PermitApproverWorkspace,
   PermitAcceptorWorkspace,
   PermitAreaOperatorWorkspace,
+  ShiftHandoverWorkspace,
   ReportModule,
   SafetyMapWorkspace,
   AdminWorkspace,
@@ -225,6 +226,11 @@ export const App: React.FC = () => {
           />
         ) : selectedModule === 'permit-area-owner' ? (
           <PermitAreaOperatorWorkspace
+            user={user}
+            onBack={() => setSelectedModule(null)}
+          />
+        ) : selectedModule === 'shift-handover' ? (
+          <ShiftHandoverWorkspace
             user={user}
             onBack={() => setSelectedModule(null)}
           />

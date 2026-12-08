@@ -375,8 +375,12 @@ export interface ShiftRenewalRecord {
   RequestedAt: string | null; // UTC Timestamp
   ApprovedBy: string; // User Name, MaxLength 12
   ApprovedAt: string | null; // UTC Timestamp
-  Status: string; // REQUESTED, APPROVED, MaxLength 10
+  Status: string; // REQUESTED, APPROVED, RENEWED, HO_PENDING, HO_DONE, MaxLength 10
   Reason: string; // Reason, MaxLength 255
+  IssuerSignedBy?: string; // User Name, MaxLength 12
+  IssuerSignedAt?: string | null; // UTC Timestamp
+  AreaOpSignedBy?: string; // User Name, MaxLength 12
+  AreaOpSignedAt?: string | null; // UTC Timestamp
   SAP__Messages?: SapMessageItem[];
 }
 

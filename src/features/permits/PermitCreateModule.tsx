@@ -77,6 +77,10 @@ import { useFormDraft } from '../../shared/hooks/useFormDraft';
 import type { SapIsolationHeader } from '../../core/types/isolation.types';
 import { RiskMatrix5x5Section, getRiskMatrixCell } from './RiskMatrix5x5Section';
 import { ExecutionTargetNestedDropdown } from './ExecutionTargetNestedDropdown';
+import { adminApi } from '../../core/api/modules/admin.api';
+import type { WorkCenterRecord } from '../../core/types/admin.types';
+import { useUserPtwRoles } from '../../shared/hooks/useUserPtwRoles';
+import { resolveWorkspaceScope, getScopedWorkCentersForPlant } from '../../core/auth/ptwAccess';
 import { validatePhoneNumber, sanitizePhoneNumber } from '../../core/utils/phoneValidation';
 import { PermitAnnexPrintView } from './PermitAnnexPrintView';
 import { PermitPrintModal } from './PermitPrintModal';
@@ -1424,6 +1428,110 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [werks, setWerks] = useState<string>(DEFAULT_PLANT_CODE);
   const [arbpl, setArbpl] = useState<string>('');
   const [workCenterDesc, setWorkCenterDesc] = useState<string>('');
+  const [availableWorkCenters, setAvailableWorkCenters] = useState<WorkCenterRecord[]>([]);
+  const [loadingWorkCenters, setLoadingWorkCenters] = useState<boolean>(false);
+  const [showWorkCenterDropdown, setShowWorkCenterDropdown] = useState<boolean>(false);
+  const [workCenterDropdownPos, setWorkCenterDropdownPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const workCenterPickerRef = useRef<HTMLDivElement | null>(null);
+  const workCenterDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  const { roleScopes: liveRoleScopes, isUserAdmin } = useUserPtwRoles(user);
+  const issuerScope = useMemo(
+    () =>
+      resolveWorkspaceScope(
+        user ? { ...user, roleScopes: liveRoleScopes } : null,
+        ['PTW_ISSU', 'PTW_ISSUER', 'PTW_ADMIN'],
+        isUserAdmin
+      ),
+    [user, liveRoleScopes, isUserAdmin]
+  );
+  const userScopedWorkCenters = useMemo(
+    () => getScopedWorkCentersForPlant(issuerScope, werks) || [],
+    [issuerScope, werks]
+  );
+
+  // Fetch SAP /WorkCenter options for the selected plant to help Blank Permit entry
+  useEffect(() => {
+    const cleanPlant = (werks || '').trim().toUpperCase();
+    if (!cleanPlant) {
+      setAvailableWorkCenters([]);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingWorkCenters(true);
+    adminApi
+      .getWorkCenters(cleanPlant, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) {
+          setAvailableWorkCenters(rows || []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setAvailableWorkCenters([]);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingWorkCenters(false);
+        }
+      });
+    return () => controller.abort();
+  }, [werks]);
+
+  // Auto-fill Arbpl when creating a Blank Permit if the user has exactly 1 assigned Work Center
+  useEffect(() => {
+    if (isBlankPermit && !arbpl.trim() && userScopedWorkCenters.length === 1) {
+      setArbpl(userScopedWorkCenters[0]);
+    }
+  }, [isBlankPermit, arbpl, userScopedWorkCenters]);
+
+  // Sync WorkCenterDescription when Arbpl matches a SAP WorkCenter record
+  useEffect(() => {
+    const code = arbpl.trim().toUpperCase();
+    if (!code || availableWorkCenters.length === 0) return;
+    const match = availableWorkCenters.find((wc) => wc.WorkCenter.trim().toUpperCase() === code);
+    if (match?.WorkCenterDescription && match.WorkCenterDescription.trim() !== workCenterDesc.trim()) {
+      setWorkCenterDesc(match.WorkCenterDescription.trim());
+    }
+  }, [arbpl, availableWorkCenters, workCenterDesc]);
+
+  // Position & close Work Center dropdown portal on outside click / scroll / resize
+  useEffect(() => {
+    if (!showWorkCenterDropdown) return;
+    const updatePos = () => {
+      const el = workCenterPickerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setWorkCenterDropdownPos({
+        top: rect.bottom + 4,
+        left: rect.left,
+        width: rect.width
+      });
+    };
+    updatePos();
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        workCenterPickerRef.current?.contains(target) ||
+        workCenterDropdownRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowWorkCenterDropdown(false);
+    };
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updatePos) : null;
+    if (observer && workCenterPickerRef.current) {
+      observer.observe(workCenterPickerRef.current);
+    }
+    window.addEventListener('scroll', updatePos, true);
+    document.addEventListener('mousedown', onDocClick);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('scroll', updatePos, true);
+      document.removeEventListener('mousedown', onDocClick);
+    };
+  }, [showWorkCenterDropdown]);
   const [areaLoc, setAreaLoc] = useState<string>('');
   const [jobDesc, setJobDesc] = useState<string>('');
 
@@ -3048,7 +3156,9 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     if (switchingFromOtherWork || !isBlankPermit) {
       setEqunr('');
       setTplnr('');
-      setArbpl('');
+      const defaultPlant = werks.trim() || DEFAULT_PLANT_CODE;
+      const defaultWcs = getScopedWorkCentersForPlant(issuerScope, defaultPlant) || [];
+      setArbpl(defaultWcs.length === 1 ? defaultWcs[0] : '');
       setWorkCenterDesc('');
       setAreaLoc('');
       setJobDesc('');
@@ -3259,6 +3369,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           valid: false,
           message: `Supervisor Phone: ${supvPhoneVal.error}`,
           fieldId: 'field-supv-phone',
+          targetTab: 'general'
+        };
+      }
+      if (isBlankPermit && !arbpl.trim()) {
+        return {
+          valid: false,
+          message: 'Work Center (Arbpl) is mandatory for blank permits. Select or enter a Work Center.',
+          fieldId: 'field-arbpl',
           targetTab: 'general'
         };
       }
@@ -5457,17 +5575,166 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     </div>
 
                     <div>
-                      <label className="ptw-label">Work Center (Arbpl)</label>
-                      <input
-                        type="text"
-                        value={arbpl}
-                        onChange={(e) => setArbpl(e.target.value)}
-                        className="ptw-input font-mono"
-                      />
-                      {currentWorkCenterDesc && (
-                        <p className="mt-1 text-[11px] text-slate-500 truncate" title={currentWorkCenterDesc}>
-                          ⚙️ <span className="text-slate-600 font-medium">{currentWorkCenterDesc}</span>
-                        </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="field-arbpl" className="ptw-label">
+                          Work Center (Arbpl) {isBlankPermit && <span className="text-red-500">*</span>}
+                        </label>
+                        {isBlankPermit && (
+                          <span className="text-[10px] font-mono text-slate-400">
+                            Required
+                          </span>
+                        )}
+                      </div>
+
+                      <div ref={workCenterPickerRef} className="relative">
+                        <input
+                          id="field-arbpl"
+                          type="text"
+                          value={arbpl}
+                          onFocus={() => {
+                            if (availableWorkCenters.length > 0) setShowWorkCenterDropdown(true);
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setArbpl(val);
+                            setWorkCenterDesc('');
+                            if (availableWorkCenters.length > 0) setShowWorkCenterDropdown(true);
+                          }}
+                          placeholder={
+                            isBlankPermit
+                              ? loadingWorkCenters
+                                ? 'Loading SAP Work Centers...'
+                                : 'Search or select Work Center...'
+                              : ''
+                          }
+                          className={`ptw-input font-mono pr-8 ${
+                            isBlankPermit && !arbpl.trim() ? 'border-amber-300 bg-amber-50/30' : ''
+                          }`}
+                        />
+                        {availableWorkCenters.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowWorkCenterDropdown((prev) => !prev)}
+                            title="Browse SAP Work Centers"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">
+                              {showWorkCenterDropdown ? 'expand_less' : 'expand_more'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Portalized Searchable SAP /WorkCenter Dropdown (never clipped by card overflow) */}
+                      {showWorkCenterDropdown && availableWorkCenters.length > 0 && workCenterDropdownPos && createPortal((() => {
+                        const q = arbpl.trim().toLowerCase();
+                        const scopedSet = new Set(userScopedWorkCenters.map((w) => w.trim().toUpperCase()));
+                        const matches = availableWorkCenters
+                          .filter((wc) => {
+                            if (!q) return true;
+                            return (
+                              wc.WorkCenter.toLowerCase().includes(q) ||
+                              (wc.WorkCenterDescription || '').toLowerCase().includes(q)
+                            );
+                          })
+                          .sort((a, b) => {
+                            const aScoped = scopedSet.has(a.WorkCenter.trim().toUpperCase()) ? 0 : 1;
+                            const bScoped = scopedSet.has(b.WorkCenter.trim().toUpperCase()) ? 0 : 1;
+                            if (aScoped !== bScoped) return aScoped - bScoped;
+                            return a.WorkCenter.localeCompare(b.WorkCenter);
+                          })
+                          .slice(0, 50);
+
+                        return (
+                          <div
+                            ref={workCenterDropdownRef}
+                            style={{
+                              position: 'fixed',
+                              top: `${workCenterDropdownPos.top}px`,
+                              left: `${workCenterDropdownPos.left}px`,
+                              width: `${workCenterDropdownPos.width}px`,
+                              zIndex: 9999
+                            }}
+                            className="max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-xl divide-y divide-slate-100"
+                          >
+                            {matches.length === 0 ? (
+                              <div className="p-2.5 text-[11px] text-slate-500">
+                                No matching SAP Work Center in plant {werks}. You can still keep "{arbpl.trim()}".
+                              </div>
+                            ) : (
+                              matches.map((wc) => {
+                                const isAssigned = scopedSet.has(wc.WorkCenter.trim().toUpperCase());
+                                return (
+                                  <button
+                                    key={`${wc.Plant}-${wc.WorkCenter}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setArbpl(wc.WorkCenter);
+                                      setWorkCenterDesc(wc.WorkCenterDescription || '');
+                                      setShowWorkCenterDropdown(false);
+                                    }}
+                                    className="w-full text-left px-3 py-2 hover:bg-sky-50 transition-colors flex items-center justify-between gap-2"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-mono font-bold text-xs text-slate-900">{wc.WorkCenter}</div>
+                                      {wc.WorkCenterDescription && (
+                                        <div className="text-[11px] text-slate-500 truncate">
+                                          {wc.WorkCenterDescription}
+                                        </div>
+                                      )}
+                                    </div>
+                                    {isAssigned && (
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-sky-100 text-[#006398] shrink-0">
+                                        Assigned
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        );
+                      })(), document.body)}
+
+                      {/* Sub-row: Description + My WC quick-pick chips (placed below input to keep grid row aligned) */}
+                      {(currentWorkCenterDesc || (isBlankPermit && userScopedWorkCenters.length > 0)) && (
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                          {currentWorkCenterDesc ? (
+                            <p className="text-[11px] text-slate-500 truncate" title={currentWorkCenterDesc}>
+                              ⚙️ <span className="text-slate-600 font-medium">{currentWorkCenterDesc}</span>
+                            </p>
+                          ) : <span />}
+                          {isBlankPermit && userScopedWorkCenters.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] font-mono text-slate-400">My WC:</span>
+                              {userScopedWorkCenters.map((wcCode) => {
+                                const active = arbpl.trim().toUpperCase() === wcCode.trim().toUpperCase();
+                                const wcMeta = availableWorkCenters.find(
+                                  (w) => w.WorkCenter.trim().toUpperCase() === wcCode.trim().toUpperCase()
+                                );
+                                return (
+                                  <button
+                                    key={wcCode}
+                                    type="button"
+                                    onClick={() => {
+                                      setArbpl(wcCode);
+                                      setWorkCenterDesc(wcMeta?.WorkCenterDescription || '');
+                                      setShowWorkCenterDropdown(false);
+                                    }}
+                                    title={wcMeta?.WorkCenterDescription || wcCode}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border transition-colors ${
+                                      active
+                                        ? 'bg-[#006398] text-white border-[#006398]'
+                                        : 'bg-sky-50 text-[#006398] border-sky-200 hover:bg-sky-100'
+                                    }`}
+                                  >
+                                    {wcCode}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
 

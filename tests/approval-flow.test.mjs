@@ -1206,13 +1206,45 @@ test('permitApproverApi saves _CHK checklist rows and manages _Worker rows via R
   const calls = [];
 
   instance.defaults.adapter = async (config) => {
+    const isJson = typeof config.data === 'string' && config.data.trim().startsWith('{');
     calls.push({
       method: config.method,
       url: config.url,
-      data: config.data ? JSON.parse(config.data) : undefined
+      data: isJson ? JSON.parse(config.data) : config.data
     });
+    if (config.url === '$batch') {
+      return {
+        data: [
+          '--batch_mock',
+          'Content-Type: multipart/mixed; boundary=cs_mock',
+          '',
+          '--cs_mock',
+          'Content-Type: application/http',
+          'Content-ID: 1',
+          '',
+          'HTTP/1.1 201 Created',
+          'Content-Type: application/json',
+          '',
+          '{}',
+          '--cs_mock',
+          'Content-Type: application/http',
+          'Content-ID: 2',
+          '',
+          'HTTP/1.1 201 Created',
+          'Content-Type: application/json',
+          '',
+          '{}',
+          '--cs_mock--',
+          '--batch_mock--'
+        ].join('\r\n'),
+        status: 202,
+        statusText: 'Accepted',
+        headers: { 'content-type': 'multipart/mixed; boundary=batch_mock' },
+        config
+      };
+    }
     return {
-      data: config.data ? JSON.parse(config.data) : {},
+      data: isJson ? JSON.parse(config.data) : {},
       status: 200,
       statusText: 'OK',
       headers: {},
@@ -1230,13 +1262,10 @@ test('permitApproverApi saves _CHK checklist rows and manages _Worker rows via R
     );
 
     assert.equal(calls[0].method, 'post');
-    assert.equal(calls[0].url, "PermitInfo(Permit_No='PTW0000101')/_CHK");
-    assert.equal(calls[0].data.QuestionnaireId, 'Q001');
-    assert.equal(calls[0].data.Answer, 'YES');
-
-    assert.equal(calls[1].method, 'post');
-    assert.equal(calls[1].url, "PermitInfo(Permit_No='PTW0000101')/_CHK");
-    assert.equal(calls[1].data.QuestionnaireId, 'Q002');
+    assert.equal(calls[0].url, '$batch');
+    assert.match(calls[0].data, /PermitInfo\(Permit_No='PTW0000101'\)\/_CHK/);
+    assert.match(calls[0].data, /"QuestionnaireId":"Q001"/);
+    assert.match(calls[0].data, /"QuestionnaireId":"Q002"/);
 
     await permitApproverApi.addPermitWorker('PTW0000101', {
       ItemNo: '1',
@@ -1248,13 +1277,13 @@ test('permitApproverApi saves _CHK checklist rows and manages _Worker rows via R
       EmpId: '',
       Shift: 'G'
     });
-    assert.equal(calls[2].method, 'post');
-    assert.equal(calls[2].url, "PermitInfo(Permit_No='PTW0000101')/_Worker");
-    assert.equal(calls[2].data.WorkerName, 'Ramesh Patel');
+    assert.equal(calls[1].method, 'post');
+    assert.equal(calls[1].url, "PermitInfo(Permit_No='PTW0000101')/_Worker");
+    assert.equal(calls[1].data.WorkerName, 'Ramesh Patel');
 
     await permitApproverApi.deletePermitWorker('PTW0000101', '1');
-    assert.equal(calls[3].method, 'delete');
-    assert.equal(calls[3].url, "Worker(PermitNo='PTW0000101',ItemNo='1')");
+    assert.equal(calls[2].method, 'delete');
+    assert.equal(calls[2].url, "Worker(PermitNo='PTW0000101',ItemNo='1')");
   } finally {
     instance.defaults.adapter = originalAdapter;
     odataClient.csrfToken = originalCsrf;
@@ -1575,5 +1604,122 @@ test('14-row Crew Ledger helpers build 14 slots, extract filled workers sequenti
   assert.equal(pasted[0].WorkerName, 'JOHN DOE');
   assert.equal(pasted[0].EmpId, 'EMP101');
   assert.equal(pasted[1].Shift, 'A');
+});
+
+test('OData $batch changeset builder and parser handle multi-part checklist and worker payloads', async () => {
+  const { buildSync } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+  const result = buildSync({
+    stdin: {
+      contents: `
+        export * from './src/core/api/odataClient.ts';
+        export { permitApproverApi } from './src/core/api/modules/permitApprover.api.ts';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    define: { 'import.meta.env.VITE_ODATA_BASE_URL': '""' }
+  });
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+  const { buildODataBatchChangesetBody, parseODataBatchResponse, odataClient, permitApproverApi } = compiled.exports;
+
+  // 1. Verify multipart/mixed changeset body formatting
+  const body = buildODataBatchChangesetBody(
+    [
+      { method: 'POST', url: "PermitInfo(Permit_No='PTW0000100')/_CHK", body: { QuestionnaireId: 'Q001', Answer: 'YES' } },
+      { method: 'POST', url: "PermitInfo(Permit_No='PTW0000100')/_CHK", body: { QuestionnaireId: 'Q002', Answer: 'NA' } }
+    ],
+    'batch_test',
+    'changeset_test'
+  );
+  assert.ok(body.includes('--batch_test\r\n'));
+  assert.ok(body.includes('Content-Type: multipart/mixed; boundary=changeset_test\r\n'));
+  assert.ok(body.includes('Content-ID: 1\r\n'));
+  assert.ok(body.includes('Content-ID: 2\r\n'));
+  assert.ok(body.includes("POST PermitInfo(Permit_No='PTW0000100')/_CHK HTTP/1.1\r\n"));
+  assert.ok(body.includes('--changeset_test--\r\n--batch_test--\r\n'));
+
+  // 2. Verify multipart/mixed response parsing
+  const rawResp = [
+    '--batch_resp',
+    'Content-Type: multipart/mixed; boundary=cs_resp',
+    '',
+    '--cs_resp',
+    'Content-Type: application/http',
+    'Content-ID: 1',
+    '',
+    'HTTP/1.1 201 Created',
+    'Content-Type: application/json',
+    '',
+    '{"ItemNo":"1","WorkerName":"ALICE"}',
+    '--cs_resp',
+    'Content-Type: application/http',
+    'Content-ID: 2',
+    '',
+    'HTTP/1.1 201 Created',
+    'Content-Type: application/json',
+    '',
+    '{"ItemNo":"2","WorkerName":"BOB"}',
+    '--cs_resp--',
+    '--batch_resp--'
+  ].join('\r\n');
+  const parsed = parseODataBatchResponse(rawResp);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].status, 201);
+  assert.equal(parsed[0].data.WorkerName, 'ALICE');
+  assert.equal(parsed[1].data.WorkerName, 'BOB');
+
+  // 3. Verify savePermitChecklist & addPermitWorkersBatch use 1 postBatchChangeset call for 2+ items
+  const origBatch = odataClient.postBatchChangeset;
+  const origPost = odataClient.post;
+  const batchCalls = [];
+  const postCalls = [];
+  try {
+    odataClient.postBatchChangeset = async (reqs) => {
+      batchCalls.push(reqs);
+      return reqs.map((r) => ({ status: 201, statusText: 'Created', data: { PermitNo: 'PTW0000100', ...r.body } }));
+    };
+    odataClient.post = async (url, data) => {
+      postCalls.push({ url, data });
+      return { data: { PermitNo: 'PTW0000100', ...data } };
+    };
+
+    const savedChk = await permitApproverApi.savePermitChecklist('PTW0000100', [
+      { PermitNo: 'PTW0000100', QuestionnaireId: 'Q001', PermitType: 'HOT', Answer: 'YES', Remarks: '' },
+      { PermitNo: 'PTW0000100', QuestionnaireId: 'Q002', PermitType: 'HOT', Answer: 'NO', Remarks: '' }
+    ]);
+    assert.equal(savedChk.length, 2);
+    assert.equal(batchCalls.length, 1);
+    assert.equal(batchCalls[0].length, 2);
+    assert.equal(postCalls.length, 0);
+
+    const savedWorkers = await permitApproverApi.addPermitWorkersBatch('PTW0000100', [
+      { ItemNo: '1', WorkerTypeCode: 'EMP', WorkerName: 'ALICE', PhoneNo: '9876543210', ContractorId: '', ContractorName: '', EmpId: 'E1', Shift: 'G' },
+      { ItemNo: '2', WorkerTypeCode: 'EMP', WorkerName: 'BOB', PhoneNo: '9876543211', ContractorId: '', ContractorName: '', EmpId: 'E2', Shift: 'G' }
+    ]);
+    assert.equal(savedWorkers.length, 2);
+    assert.equal(batchCalls.length, 2);
+    assert.equal(batchCalls[1].length, 2);
+    assert.equal(postCalls.length, 0);
+
+    // Single worker falls back to regular single POST
+    const singleWorker = await permitApproverApi.addPermitWorkersBatch('PTW0000100', [
+      { ItemNo: '3', WorkerTypeCode: 'EMP', WorkerName: 'CHARLIE', PhoneNo: '9876543212', ContractorId: '', ContractorName: '', EmpId: 'E3', Shift: 'G' }
+    ]);
+    assert.equal(singleWorker.length, 1);
+    assert.equal(postCalls.length, 1);
+  } finally {
+    odataClient.postBatchChangeset = origBatch;
+    odataClient.post = origPost;
+  }
 });
 

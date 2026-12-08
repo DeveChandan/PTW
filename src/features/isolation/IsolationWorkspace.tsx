@@ -409,8 +409,8 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
         await sitePermitApi.updateIsolationLink(editingIso.PermitNo, '');
       }
 
-      const effectivePermitNo = updated.PermitNo !== undefined && updated.PermitNo !== '' 
-        ? updated.PermitNo 
+      const effectivePermitNo = updated.PermitNo !== undefined && updated.PermitNo !== ''
+        ? updated.PermitNo
         : normalizedPermit;
 
       const finalUpdated: SapIsolationHeader = {
@@ -429,8 +429,7 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
 
       showNotification(
         'success',
-        `Isolation Certificate ${finalUpdated.IsolationNo} successfully updated. Linked Permit: ${
-          effectivePermitNo ? effectivePermitNo : 'Unassigned'
+        `Isolation Certificate ${finalUpdated.IsolationNo} successfully updated. Linked Permit: ${effectivePermitNo ? effectivePermitNo : 'Unassigned'
         }.`
       );
       setShowEditModal(false);
@@ -792,7 +791,7 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
           const stored = JSON.parse(window.localStorage.getItem('ptw_recent_created_permits') || '[]');
           setAvailablePermits(stored.map((p: any) => p?.Permit_No).filter(Boolean));
         }
-      } catch {}
+      } catch { }
     });
   };
 
@@ -1219,21 +1218,20 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
       {/* Notification Banner */}
       {notification && (
         <div
-          className={`flex items-start justify-between rounded-xl border p-4 text-xs font-medium ${
-            notification.type === 'success'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : notification.type === 'error'
+          className={`flex items-start justify-between rounded-xl border p-4 text-xs font-medium ${notification.type === 'success'
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            : notification.type === 'error'
               ? 'border-rose-200 bg-rose-50 text-rose-900'
               : 'border-sky-200 bg-sky-50 text-sky-900'
-          }`}
+            }`}
         >
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-[18px]">
               {notification.type === 'success'
                 ? 'check_circle'
                 : notification.type === 'error'
-                ? 'error'
-                : 'info'}
+                  ? 'error'
+                  : 'info'}
             </span>
             <span>{notification.text}</span>
           </div>
@@ -1252,673 +1250,664 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
         <>
           {/* KPI Overview Metrics Strip with Interactive Filtering & Layered Depth */}
           <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-5">
-        <button
-          type="button"
-          onClick={() => setStatusFilter('ALL')}
-          className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.04),0_6px_16px_-4px_rgba(15,23,42,0.06),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${
-            statusFilter === 'ALL'
-              ? 'border-[#006398] bg-sky-50/60 ring-2 ring-[#006398]/20 shadow-sm'
-              : 'border-slate-200/90 bg-gradient-to-br from-white via-slate-50/70 to-slate-100/50'
-          }`}
-        >
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500">
-              Certificates
-            </span>
-            <span className="material-symbols-outlined text-[18px] text-slate-400">verified</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold text-slate-800">{stats.total}</p>
-          <span className="text-[10px] text-slate-500 font-mono">All Records</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatusFilter('CRTD')}
-          className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(217,119,6,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${
-            statusFilter === 'CRTD'
-              ? 'border-amber-500 bg-amber-50/80 ring-2 ring-amber-500/20 shadow-sm'
-              : 'border-amber-200/90 bg-gradient-to-br from-white via-[#fffef7] to-amber-50/70'
-          }`}
-        >
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-700">
-              Draft (CRTD)
-            </span>
-            <span className="material-symbols-outlined text-[18px] text-amber-600">edit_document</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold text-amber-900">{stats.crtd}</p>
-          <span className="text-[10px] text-amber-700 font-mono">Pending Lockout</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatusFilter('ISOL')}
-          className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(0,99,152,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${
-            statusFilter === 'ISOL'
-              ? 'border-[#006398] bg-sky-50 ring-2 ring-[#006398]/20 shadow-sm'
-              : 'border-sky-200/90 bg-gradient-to-br from-white via-[#f5f9fe] to-sky-50/70'
-          }`}
-        >
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-700">
-              Isolated (ISOL)
-            </span>
-            <span className="material-symbols-outlined text-[18px] text-[#006398]">lock</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold text-blue-900">{stats.isol}</p>
-          <span className="text-[10px] text-blue-700 font-mono">Active Lockouts</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatusFilter('NORM')}
-          className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(5,150,105,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${
-            statusFilter === 'NORM'
-              ? 'border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-500/20 shadow-sm'
-              : 'border-emerald-200/90 bg-gradient-to-br from-white via-[#f4fbf7] to-emerald-50/70'
-          }`}
-        >
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-700">
-              Normalized (NORM)
-            </span>
-            <span className="material-symbols-outlined text-[18px] text-emerald-600">lock_open</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold text-emerald-900">{stats.norm}</p>
-          <span className="text-[10px] text-emerald-700 font-mono">Restored Energy</span>
-        </button>
-
-        <div className="rounded-2xl border border-orange-200/90 bg-gradient-to-br from-white via-[#fffdf8] to-orange-50/70 p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(234,88,12,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-orange-700">
-              Points Locked
-            </span>
-            <span className="material-symbols-outlined text-[18px] text-orange-600">key</span>
-          </div>
-          <p className="mt-1 font-mono text-2xl font-bold text-orange-900">{stats.totalPoints}</p>
-          <span className="text-[10px] text-orange-700 font-mono">Total Physical Points</span>
-        </div>
-      </div>
-
-        <SectionCard
-          theme="amber"
-          sectionTag="LOTO REGISTRY"
-          title="Isolation Certificate Registry"
-          subtitle="Positive zero-energy lockouts, breaker tags, and physical isolation certificates."
-          icon="lock"
-          badge={
-            <span className="px-2.5 py-0.5 rounded-full font-mono text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
-              {sortedIsolations.length} Certificates
-            </span>
-          }
-        >
-          <div className="space-y-4">
-            {/* Search & Filter Toolbar with Proper Spacing */}
-            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 shadow-2xs">
-              <div className="flex flex-1 items-center gap-2.5 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs focus-within:ring-2 focus-within:ring-[#006398]/20 focus-within:border-[#006398] transition-all">
-                <span className="material-symbols-outlined text-slate-400 text-[19px]">search</span>
-                <input
-                  type="text"
-                  placeholder="Search certificate #, linked permit #, requested by, point name, lock/tag..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full text-xs outline-none bg-transparent placeholder-slate-400 font-sans text-slate-800"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="text-xs text-slate-400 hover:text-slate-700 p-0.5 rounded transition-colors cursor-pointer"
-                    title="Clear search"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">cancel</span>
-                  </button>
-                )}
-                <span className="text-[10px] font-mono font-bold text-slate-400 border-l border-slate-200 pl-2 shrink-0">
-                  {sortedIsolations.length} found
+            <button
+              type="button"
+              onClick={() => setStatusFilter('ALL')}
+              className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.04),0_6px_16px_-4px_rgba(15,23,42,0.06),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${statusFilter === 'ALL'
+                ? 'border-[#006398] bg-sky-50/60 ring-2 ring-[#006398]/20 shadow-sm'
+                : 'border-slate-200/90 bg-gradient-to-br from-white via-slate-50/70 to-slate-100/50'
+                }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500">
+                  Certificates
                 </span>
+                <span className="material-symbols-outlined text-[18px] text-slate-400">verified</span>
               </div>
+              <p className="mt-1 font-mono text-2xl font-bold text-slate-800">{stats.total}</p>
+              <span className="text-[10px] text-slate-500 font-mono">All Records</span>
+            </button>
 
-              <div className="flex items-center gap-3 flex-wrap justify-between lg:justify-end">
-                <div className="flex items-center gap-1.5 font-mono">
-                  <span className="text-xs text-slate-500 font-bold flex items-center gap-1">
-                    <span className="material-symbols-outlined text-[16px] text-slate-400">filter_alt</span>
-                    <span>Status:</span>
+            <button
+              type="button"
+              onClick={() => setStatusFilter('CRTD')}
+              className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(217,119,6,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${statusFilter === 'CRTD'
+                ? 'border-amber-500 bg-amber-50/80 ring-2 ring-amber-500/20 shadow-sm'
+                : 'border-amber-200/90 bg-gradient-to-br from-white via-[#fffef7] to-amber-50/70'
+                }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-700">
+                  Draft (CRTD)
+                </span>
+                <span className="material-symbols-outlined text-[18px] text-amber-600">edit_document</span>
+              </div>
+              <p className="mt-1 font-mono text-2xl font-bold text-amber-900">{stats.crtd}</p>
+              <span className="text-[10px] text-amber-700 font-mono">Pending Lockout</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStatusFilter('ISOL')}
+              className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(0,99,152,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${statusFilter === 'ISOL'
+                ? 'border-[#006398] bg-sky-50 ring-2 ring-[#006398]/20 shadow-sm'
+                : 'border-sky-200/90 bg-gradient-to-br from-white via-[#f5f9fe] to-sky-50/70'
+                }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-700">
+                  Isolated (ISOL)
+                </span>
+                <span className="material-symbols-outlined text-[18px] text-[#006398]">lock</span>
+              </div>
+              <p className="mt-1 font-mono text-2xl font-bold text-blue-900">{stats.isol}</p>
+              <span className="text-[10px] text-blue-700 font-mono">Active Lockouts</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStatusFilter('NORM')}
+              className={`text-left rounded-2xl border p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(5,150,105,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all cursor-pointer ${statusFilter === 'NORM'
+                ? 'border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-500/20 shadow-sm'
+                : 'border-emerald-200/90 bg-gradient-to-br from-white via-[#f4fbf7] to-emerald-50/70'
+                }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-700">
+                  Normalized (NORM)
+                </span>
+                <span className="material-symbols-outlined text-[18px] text-emerald-600">lock_open</span>
+              </div>
+              <p className="mt-1 font-mono text-2xl font-bold text-emerald-900">{stats.norm}</p>
+              <span className="text-[10px] text-emerald-700 font-mono">Restored Energy</span>
+            </button>
+
+            <div className="rounded-2xl border border-orange-200/90 bg-gradient-to-br from-white via-[#fffdf8] to-orange-50/70 p-4 shadow-[0_1px_3px_0_rgba(15,23,42,0.03),0_6px_18px_-4px_rgba(234,88,12,0.12),inset_0_1px_0_0_rgba(255,255,255,1)] hover:-translate-y-0.5 transition-all">
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-orange-700">
+                  Points Locked
+                </span>
+                <span className="material-symbols-outlined text-[18px] text-orange-600">key</span>
+              </div>
+              <p className="mt-1 font-mono text-2xl font-bold text-orange-900">{stats.totalPoints}</p>
+              <span className="text-[10px] text-orange-700 font-mono">Total Physical Points</span>
+            </div>
+          </div>
+
+          <SectionCard
+            theme="amber"
+            sectionTag="LOTO REGISTRY"
+            title="Isolation Certificate Registry"
+            subtitle="Positive zero-energy lockouts, breaker tags, and physical isolation certificates."
+            icon="lock"
+            badge={
+              <span className="px-2.5 py-0.5 rounded-full font-mono text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                {sortedIsolations.length} Certificates
+              </span>
+            }
+          >
+            <div className="space-y-4">
+              {/* Search & Filter Toolbar with Proper Spacing */}
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 shadow-2xs">
+                <div className="flex flex-1 items-center gap-2.5 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs focus-within:ring-2 focus-within:ring-[#006398]/20 focus-within:border-[#006398] transition-all">
+                  <span className="material-symbols-outlined text-slate-400 text-[19px]">search</span>
+                  <input
+                    type="text"
+                    placeholder="Search certificate #, linked permit #, requested by, point name, lock/tag..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full text-xs outline-none bg-transparent placeholder-slate-400 font-sans text-slate-800"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="text-xs text-slate-400 hover:text-slate-700 p-0.5 rounded transition-colors cursor-pointer"
+                      title="Clear search"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">cancel</span>
+                    </button>
+                  )}
+                  <span className="text-[10px] font-mono font-bold text-slate-400 border-l border-slate-200 pl-2 shrink-0">
+                    {sortedIsolations.length} found
                   </span>
-                  <div className="inline-flex rounded-xl bg-slate-200/60 p-1 gap-1">
-                    {[
-                      { id: 'ALL', label: 'All', count: stats.total },
-                      { id: 'CRTD', label: 'CRTD', count: stats.crtd },
-                      { id: 'ISOL', label: 'ISOL', count: stats.isol },
-                      { id: 'NORM', label: 'NORM', count: stats.norm },
-                      { id: 'TEMPLATE', label: 'Templates', count: stats.templates }
-                    ].map((st) => (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => setStatusFilter(st.id)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-mono font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                          statusFilter === st.id
+                </div>
+
+                <div className="flex items-center gap-3 flex-wrap justify-between lg:justify-end">
+                  <div className="flex items-center gap-1.5 font-mono">
+                    <span className="text-xs text-slate-500 font-bold flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[16px] text-slate-400">filter_alt</span>
+                      <span>Status:</span>
+                    </span>
+                    <div className="inline-flex rounded-xl bg-slate-200/60 p-1 gap-1">
+                      {[
+                        { id: 'ALL', label: 'All', count: stats.total },
+                        { id: 'CRTD', label: 'CRTD', count: stats.crtd },
+                        { id: 'ISOL', label: 'ISOL', count: stats.isol },
+                        { id: 'NORM', label: 'NORM', count: stats.norm },
+                        { id: 'TEMPLATE', label: 'Templates', count: stats.templates }
+                      ].map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setStatusFilter(st.id)}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-mono font-bold transition-all cursor-pointer flex items-center gap-1 ${statusFilter === st.id
                             ? 'bg-[#006398] text-white shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
-                        }`}
-                      >
-                        <span>{st.label}</span>
-                        <span className={`text-[10px] px-1 py-0.2 rounded-full font-bold ${
-                          statusFilter === st.id ? 'bg-white/20 text-white' : 'bg-slate-300/60 text-slate-600'
-                        }`}>
-                          {st.count}
-                        </span>
-                      </button>
-                    ))}
+                            }`}
+                        >
+                          <span>{st.label}</span>
+                          <span className={`text-[10px] px-1 py-0.2 rounded-full font-bold ${statusFilter === st.id ? 'bg-white/20 text-white' : 'bg-slate-300/60 text-slate-600'
+                            }`}>
+                            {st.count}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Page Size Dropdown */}
+                  <div className="flex items-center gap-1.5 font-mono text-xs text-slate-500">
+                    <span>Show:</span>
+                    <select
+                      value={pageSize}
+                      onChange={(e) => setPageSize(Number(e.target.value))}
+                      className="px-2.5 py-1 text-xs font-mono font-bold bg-white border border-slate-200 rounded-lg text-slate-700 shadow-2xs focus:outline-none focus:ring-1 focus:ring-[#006398] cursor-pointer"
+                    >
+                      <option value={10}>10 / page</option>
+                      <option value={25}>25 / page</option>
+                      <option value={50}>50 / page</option>
+                      <option value={100}>100 / page</option>
+                    </select>
                   </div>
                 </div>
-
-                {/* Page Size Dropdown */}
-                <div className="flex items-center gap-1.5 font-mono text-xs text-slate-500">
-                  <span>Show:</span>
-                  <select
-                    value={pageSize}
-                    onChange={(e) => setPageSize(Number(e.target.value))}
-                    className="px-2.5 py-1 text-xs font-mono font-bold bg-white border border-slate-200 rounded-lg text-slate-700 shadow-2xs focus:outline-none focus:ring-1 focus:ring-[#006398] cursor-pointer"
-                  >
-                    <option value={10}>10 / page</option>
-                    <option value={25}>25 / page</option>
-                    <option value={50}>50 / page</option>
-                    <option value={100}>100 / page</option>
-                  </select>
-                </div>
               </div>
-            </div>
 
-            {/* Creation Date Filter Bar (SAP OData V4 RequestedDate ge ... and RequestedDate le ...) */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 shadow-2xs">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-slate-500 mr-1">
-                  <span className="material-symbols-outlined text-[16px] text-amber-700">calendar_month</span>
-                  <span>Requested:</span>
-                </span>
-                {[
-                  { id: 'ALL', label: 'All Dates' },
-                  { id: 'LAST_WEEK', label: 'Last 1 Week' },
-                  { id: 'TODAY', label: 'Today' },
-                  { id: 'THIS_MONTH', label: 'This Month' },
-                  { id: 'LAST_30_DAYS', label: 'Last 30 Days' }
-                ].map((p) => {
-                  const isSelected = datePreset === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => applyDatePreset(p.id as any)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${
-                        isSelected
+              {/* Creation Date Filter Bar (SAP OData V4 RequestedDate ge ... and RequestedDate le ...) */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 shadow-2xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-slate-500 mr-1">
+                    <span className="material-symbols-outlined text-[16px] text-amber-700">calendar_month</span>
+                    <span>Requested:</span>
+                  </span>
+                  {[
+                    { id: 'ALL', label: 'All Dates' },
+                    { id: 'LAST_WEEK', label: 'Last 1 Week' },
+                    { id: 'TODAY', label: 'Today' },
+                    { id: 'THIS_MONTH', label: 'This Month' },
+                    { id: 'LAST_30_DAYS', label: 'Last 30 Days' }
+                  ].map((p) => {
+                    const isSelected = datePreset === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => applyDatePreset(p.id as any)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${isSelected
                           ? 'bg-amber-600 text-white border-amber-600 shadow-xs ring-2 ring-amber-600/15'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
+                          }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              {/* Custom Date Pickers & Active Range Chip */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {datePreset !== 'ALL' && (
-                  <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    Range: {dateFrom && dateTo ? `${dateFrom} → ${dateTo}` : datePreset}
-                  </span>
-                )}
-                <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1 text-xs shadow-2xs">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">From:</span>
-                  <input
-                    type="date"
-                    value={dateFrom}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDatePreset('CUSTOM');
-                      setDateFrom(val);
-                      setCurrentPage(1);
-                      void loadIsolations(val, dateTo);
-                    }}
-                    className="text-slate-700 bg-transparent font-mono outline-hidden cursor-pointer"
-                  />
-                  <span className="text-[10px] uppercase font-bold text-slate-400 ml-1">To:</span>
-                  <input
-                    type="date"
-                    value={dateTo}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDatePreset('CUSTOM');
-                      setDateTo(val);
-                      setCurrentPage(1);
-                      void loadIsolations(dateFrom, val);
-                    }}
-                    className="text-slate-700 bg-transparent font-mono outline-hidden cursor-pointer"
-                  />
+                {/* Custom Date Pickers & Active Range Chip */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {datePreset !== 'ALL' && (
+                    <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      Range: {dateFrom && dateTo ? `${dateFrom} → ${dateTo}` : datePreset}
+                    </span>
+                  )}
+                  <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1 text-xs shadow-2xs">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">From:</span>
+                    <input
+                      type="date"
+                      value={dateFrom}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDatePreset('CUSTOM');
+                        setDateFrom(val);
+                        setCurrentPage(1);
+                        void loadIsolations(val, dateTo);
+                      }}
+                      className="text-slate-700 bg-transparent font-mono outline-hidden cursor-pointer"
+                    />
+                    <span className="text-[10px] uppercase font-bold text-slate-400 ml-1">To:</span>
+                    <input
+                      type="date"
+                      value={dateTo}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDatePreset('CUSTOM');
+                        setDateTo(val);
+                        setCurrentPage(1);
+                        void loadIsolations(dateFrom, val);
+                      }}
+                      className="text-slate-700 bg-transparent font-mono outline-hidden cursor-pointer"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {/* Bottom Row: Active Filter Summary, Reset, & Result Counts */}
-            <div className="pt-1 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                {(statusFilter !== 'ALL' || dateFrom || dateTo || searchQuery) ? (
-                  <>
-                    <span className="text-[11px] font-medium text-slate-500">Active Filters:</span>
-                    {statusFilter !== 'ALL' && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-300">
-                        <span>Status: {statusFilter}</span>
-                        <button
-                          type="button"
-                          onClick={() => setStatusFilter('ALL')}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Remove status filter"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    {(dateFrom || dateTo) && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300">
-                        <span>Requested: {datePreset === 'LAST_WEEK' ? `Last 1 Week (${dateFrom} → ${dateTo})` : `${dateFrom || 'Start'} → ${dateTo || 'Now'}`}</span>
-                        <button
-                          type="button"
-                          onClick={() => applyDatePreset('ALL')}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Remove date filter"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    {searchQuery && (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-300">
-                        <span>Search: &ldquo;{searchQuery}&rdquo;</span>
-                        <button
-                          type="button"
-                          onClick={() => setSearchQuery('')}
-                          className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
-                          title="Clear search query"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStatusFilter('ALL');
-                        setSearchQuery('');
-                        setDateFrom('');
-                        setDateTo('');
-                        setDatePreset('ALL');
-                        void loadIsolations('', '', true);
-                      }}
-                      className="text-[11px] text-rose-600 hover:text-rose-800 font-bold flex items-center gap-1 px-2 py-0.5 rounded-lg hover:bg-rose-50 transition cursor-pointer ml-1"
-                    >
-                      <span className="material-symbols-outlined text-[14px]">filter_alt_off</span>
-                      <span>Reset All Filters</span>
-                    </button>
-                  </>
-                ) : (
-                  <span className="text-[11px] text-slate-400 font-mono">
-                    Showing all records within date range.
-                  </span>
-                )}
-              </div>
-
-              <div className="text-[11px] font-mono text-slate-500 font-semibold ml-auto">
-                {sortedIsolations.length === 0 ? (
-                  <span>0 Certificates found</span>
-                ) : (
-                  <span>
-                    Showing {Math.min((currentPage - 1) * pageSize + 1, sortedIsolations.length)}-{Math.min(currentPage * pageSize, sortedIsolations.length)} of {sortedIsolations.length} Certificates
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Certificates Table */}
-            <div className="overflow-x-auto rounded-2xl border border-slate-200/90 bg-white shadow-xs">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="border-b border-slate-200 bg-slate-50/90 font-mono text-[11px] uppercase tracking-wider text-slate-600 select-none">
-                  <tr>
-                    <th
-                      onClick={() => handleSort('IsolationNo')}
-                      className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
-                      title="Sort by Certificate No"
-                    >
-                      <div className="flex items-center gap-1">
-                        <span>Isolation Certificate</span>
-                        {sortField === 'IsolationNo' ? (
-                          <span className="material-symbols-outlined text-[14px] text-[#006398]">
-                            {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
-                          </span>
-                        ) : (
-                          <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
-                        )}
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSort('PermitNo')}
-                      className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
-                      title="Sort by Linked Permit"
-                    >
-                      <div className="flex items-center gap-1">
-                        <span>Linked Permit</span>
-                        {sortField === 'PermitNo' ? (
-                          <span className="material-symbols-outlined text-[14px] text-[#006398]">
-                            {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
-                          </span>
-                        ) : (
-                          <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
-                        )}
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSort('Status')}
-                      className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
-                      title="Sort by Status"
-                    >
-                      <div className="flex items-center gap-1">
-                        <span>Status</span>
-                        {sortField === 'Status' ? (
-                          <span className="material-symbols-outlined text-[14px] text-[#006398]">
-                            {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
-                          </span>
-                        ) : (
-                          <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
-                        )}
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSort('RequestedDate')}
-                      className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
-                      title="Sort by Requested Date"
-                    >
-                      <div className="flex items-center gap-1">
-                        <span>Requested By & Date</span>
-                        {sortField === 'RequestedDate' ? (
-                          <span className="material-symbols-outlined text-[14px] text-[#006398]">
-                            {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
-                          </span>
-                        ) : (
-                          <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
-                        )}
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSort('PointsCount')}
-                      className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
-                      title="Sort by Points Count"
-                    >
-                      <div className="flex items-center gap-1">
-                        <span>Points Registered</span>
-                        {sortField === 'PointsCount' ? (
-                          <span className="material-symbols-outlined text-[14px] text-[#006398]">
-                            {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
-                          </span>
-                        ) : (
-                          <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
-                        )}
-                      </div>
-                    </th>
-                    <th className="p-3.5">Description / Remarks</th>
-                    <th className="p-3.5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-sans">
-                  {paginatedIsolations.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-14 text-center text-slate-500">
-                        <div className="flex flex-col items-center gap-2.5">
-                          <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400">
-                            <span className="material-symbols-outlined text-[28px]">folder_off</span>
-                          </div>
-                          <span className="font-semibold text-slate-700">No isolation certificates found</span>
-                          <span className="text-xs text-slate-400 max-w-sm">
-                            {searchQuery || statusFilter !== 'ALL'
-                              ? 'Try adjusting your search keywords or resetting the status filter.'
-                              : 'No isolation certificates exist yet in the SAP S/4HANA registry.'}
-                          </span>
-                          {(searchQuery || statusFilter !== 'ALL') && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSearchQuery('');
-                                setStatusFilter('ALL');
-                              }}
-                              className="mt-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-mono font-bold text-slate-700 transition-colors"
-                            >
-                              Reset Filters
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedIsolations.map((iso) => (
-                      <tr key={iso.IsolationNo} className="hover:bg-sky-50/50 transition-colors group">
-                        <td className="p-3.5 font-mono font-bold text-[#006398]">
+              {/* Bottom Row: Active Filter Summary, Reset, & Result Counts */}
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(statusFilter !== 'ALL' || dateFrom || dateTo || searchQuery) ? (
+                    <>
+                      <span className="text-[11px] font-medium text-slate-500">Active Filters:</span>
+                      {statusFilter !== 'ALL' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-800 border border-slate-300">
+                          <span>Status: {statusFilter}</span>
                           <button
                             type="button"
-                            onClick={() => void handleOpenDetail(iso)}
-                            className="hover:underline flex items-center gap-2 group-hover:text-[#004e78]"
+                            onClick={() => setStatusFilter('ALL')}
+                            className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
+                            title="Remove status filter"
                           >
-                            <span className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
-                              <span className="material-symbols-outlined text-[16px]">lock</span>
-                            </span>
-                            <span>{iso.IsolationNo}</span>
-                            {iso.IsTemplate === 'X' && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 uppercase tracking-wider">
-                                <span className="material-symbols-outlined text-[11px]">bookmark</span>
-                                Template
-                              </span>
-                            )}
+                            ×
                           </button>
+                        </span>
+                      )}
+                      {(dateFrom || dateTo) && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300">
+                          <span>Requested: {datePreset === 'LAST_WEEK' ? `Last 1 Week (${dateFrom} → ${dateTo})` : `${dateFrom || 'Start'} → ${dateTo || 'Now'}`}</span>
+                          <button
+                            type="button"
+                            onClick={() => applyDatePreset('ALL')}
+                            className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
+                            title="Remove date filter"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                      {searchQuery && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-300">
+                          <span>Search: &ldquo;{searchQuery}&rdquo;</span>
+                          <button
+                            type="button"
+                            onClick={() => setSearchQuery('')}
+                            className="hover:text-rose-600 font-bold ml-0.5 cursor-pointer"
+                            title="Clear search query"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('ALL');
+                          setSearchQuery('');
+                          setDateFrom('');
+                          setDateTo('');
+                          setDatePreset('ALL');
+                          void loadIsolations('', '', true);
+                        }}
+                        className="text-[11px] text-rose-600 hover:text-rose-800 font-bold flex items-center gap-1 px-2 py-0.5 rounded-lg hover:bg-rose-50 transition cursor-pointer ml-1"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">filter_alt_off</span>
+                        <span>Reset All Filters</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      Showing all records within date range.
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-[11px] font-mono text-slate-500 font-semibold ml-auto">
+                  {sortedIsolations.length === 0 ? (
+                    <span>0 Certificates found</span>
+                  ) : (
+                    <span>
+                      Showing {Math.min((currentPage - 1) * pageSize + 1, sortedIsolations.length)}-{Math.min(currentPage * pageSize, sortedIsolations.length)} of {sortedIsolations.length} Certificates
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Certificates Table */}
+              <div className="overflow-x-auto rounded-2xl border border-slate-200/90 bg-white shadow-xs">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="border-b border-slate-200 bg-slate-50/90 font-mono text-[11px] uppercase tracking-wider text-slate-600 select-none">
+                    <tr>
+                      <th
+                        onClick={() => handleSort('IsolationNo')}
+                        className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
+                        title="Sort by Certificate No"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span>Isolation Certificate</span>
+                          {sortField === 'IsolationNo' ? (
+                            <span className="material-symbols-outlined text-[14px] text-[#006398]">
+                              {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
+                            </span>
+                          ) : (
+                            <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
+                          )}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSort('PermitNo')}
+                        className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
+                        title="Sort by Linked Permit"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span>Linked Permit</span>
+                          {sortField === 'PermitNo' ? (
+                            <span className="material-symbols-outlined text-[14px] text-[#006398]">
+                              {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
+                            </span>
+                          ) : (
+                            <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
+                          )}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSort('Status')}
+                        className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
+                        title="Sort by Status"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span>Status</span>
+                          {sortField === 'Status' ? (
+                            <span className="material-symbols-outlined text-[14px] text-[#006398]">
+                              {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
+                            </span>
+                          ) : (
+                            <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
+                          )}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSort('RequestedDate')}
+                        className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
+                        title="Sort by Requested Date"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span>Requested By & Date</span>
+                          {sortField === 'RequestedDate' ? (
+                            <span className="material-symbols-outlined text-[14px] text-[#006398]">
+                              {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
+                            </span>
+                          ) : (
+                            <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
+                          )}
+                        </div>
+                      </th>
+                      <th
+                        onClick={() => handleSort('PointsCount')}
+                        className="p-3.5 cursor-pointer hover:bg-slate-100/80 transition-colors"
+                        title="Sort by Points Count"
+                      >
+                        <div className="flex items-center gap-1">
+                          <span>Points Registered</span>
+                          {sortField === 'PointsCount' ? (
+                            <span className="material-symbols-outlined text-[14px] text-[#006398]">
+                              {sortDirection === 'ASC' ? 'arrow_upward' : 'arrow_downward'}
+                            </span>
+                          ) : (
+                            <span className="material-symbols-outlined text-[14px] text-slate-300">unfold_more</span>
+                          )}
+                        </div>
+                      </th>
+                      <th className="p-3.5">Description / Remarks</th>
+                      <th className="p-3.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-sans">
+                    {paginatedIsolations.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-14 text-center text-slate-500">
+                          <div className="flex flex-col items-center gap-2.5">
+                            <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400">
+                              <span className="material-symbols-outlined text-[28px]">folder_off</span>
+                            </div>
+                            <span className="font-semibold text-slate-700">No isolation certificates found</span>
+                            <span className="text-xs text-slate-400 max-w-sm">
+                              {searchQuery || statusFilter !== 'ALL'
+                                ? 'Try adjusting your search keywords or resetting the status filter.'
+                                : 'No isolation certificates exist yet in the SAP S/4HANA registry.'}
+                            </span>
+                            {(searchQuery || statusFilter !== 'ALL') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setStatusFilter('ALL');
+                                }}
+                                className="mt-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-mono font-bold text-slate-700 transition-colors"
+                              >
+                                Reset Filters
+                              </button>
+                            )}
+                          </div>
                         </td>
-                        <td className="p-3.5 font-mono">
-                          {iso.PermitNo ? (
-                            <div className="flex items-center gap-1.5">
-                              <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2.5 py-1 text-[#006398] font-bold border border-sky-200 shadow-2xs">
-                                <span className="material-symbols-outlined text-[13px]">description</span>
-                                <span>{iso.PermitNo}</span>
+                      </tr>
+                    ) : (
+                      paginatedIsolations.map((iso) => (
+                        <tr key={iso.IsolationNo} className="hover:bg-sky-50/50 transition-colors group">
+                          <td className="p-3.5 font-mono font-bold text-[#006398]">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenDetail(iso)}
+                              className="hover:underline flex items-center gap-2 group-hover:text-[#004e78]"
+                            >
+                              <span className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                                <span className="material-symbols-outlined text-[16px]">lock</span>
                               </span>
+                              <span>{iso.IsolationNo}</span>
+                              {iso.IsTemplate === 'X' && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 uppercase tracking-wider">
+                                  <span className="material-symbols-outlined text-[11px]">bookmark</span>
+                                  Template
+                                </span>
+                              )}
+                            </button>
+                          </td>
+                          <td className="p-3.5 font-mono">
+                            {iso.PermitNo ? (
+                              <div className="flex items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2.5 py-1 text-[#006398] font-bold border border-sky-200 shadow-2xs">
+                                  <span className="material-symbols-outlined text-[13px]">description</span>
+                                  <span>{iso.PermitNo}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEdit(iso);
+                                  }}
+                                  className="text-slate-400 hover:text-[#006398] p-1 rounded-md hover:bg-sky-50 transition"
+                                  title="Edit Permit Linkage"
+                                >
+                                  <span className="material-symbols-outlined text-[14px]">edit</span>
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleOpenEdit(iso);
                                 }}
-                                className="text-slate-400 hover:text-[#006398] p-1 rounded-md hover:bg-sky-50 transition"
-                                title="Edit Permit Linkage"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1 text-[11px] font-mono font-bold transition shadow-2xs cursor-pointer"
+                                title="Add or link a Permit No to this certificate"
                               >
-                                <span className="material-symbols-outlined text-[14px]">edit</span>
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenEdit(iso);
-                              }}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1 text-[11px] font-mono font-bold transition shadow-2xs cursor-pointer"
-                              title="Add or link a Permit No to this certificate"
-                            >
-                              <span className="material-symbols-outlined text-[14px]">add_link</span>
-                              <span>+ Link Permit</span>
-                            </button>
-                          )}
-                        </td>
-                        <td className="p-3.5">
-                          <span
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-extrabold tracking-wider uppercase border shadow-2xs ${
-                              iso.Status === 'CRTD'
-                                ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                : iso.Status === 'ISOL'
-                                ? 'bg-sky-50 text-[#006398] border-sky-300 ring-2 ring-sky-500/20'
-                                : iso.Status === 'NORM'
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}
-                          >
-                            <span className={`w-1.5 h-1.5 rounded-full ${
-                              iso.Status === 'ISOL' ? 'bg-[#006398] animate-pulse' : iso.Status === 'NORM' ? 'bg-emerald-500' : 'bg-amber-500'
-                            }`}></span>
-                            <span>{iso.Status}</span>
-                          </span>
-                        </td>
-                        <td className="p-3.5">
-                          <div className="font-semibold text-slate-800">{iso.RequestedBy || 'SYSTEM'}</div>
-                          <div className="font-mono text-[10px] text-slate-400 mt-0.5">
-                            {iso.RequestedDate} {iso.RequestedTime}
-                          </div>
-                        </td>
-                        <td className="p-3.5">
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 border border-slate-200/80 px-2.5 py-0.5 font-mono text-[11px] font-bold text-slate-700">
-                            <span className="material-symbols-outlined text-[13px] text-orange-600">key</span>
-                            <span>{iso._Item?.length || 0} point(s)</span>
-                          </span>
-                        </td>
-                        <td className="p-3.5 max-w-xs xl:max-w-md 2xl:max-w-lg text-slate-600" title={iso.description || iso.Remarks || ''}>
-                          {iso.description && (
-                            <div className="font-semibold text-slate-800 truncate">{iso.description}</div>
-                          )}
-                          <div className={`truncate ${iso.description ? 'text-[11px] text-slate-500' : ''}`}>
-                            {iso.Remarks || (!iso.description ? '—' : '')}
-                          </div>
-                        </td>
-                        <td className="p-3.5 text-right whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-2">
-                            {iso.IsTemplate === 'X' && (
-                              <button
-                                type="button"
-                                onClick={() => handleUseCertificateAsTemplate(iso)}
-                                className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-mono font-bold text-indigo-700 hover:bg-indigo-100 transition shadow-2xs cursor-pointer"
-                                title="Create new isolation certificate using this template"
-                              >
-                                <span className="material-symbols-outlined text-[14px]">bookmark_add</span>
-                                <span>Use</span>
+                                <span className="material-symbols-outlined text-[14px]">add_link</span>
+                                <span>+ Link Permit</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEdit(iso)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-700 hover:bg-slate-100 hover:text-[#006398] transition shadow-2xs cursor-pointer"
-                              title="Edit Certificate / Link Permit"
+                          </td>
+                          <td className="p-3.5">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-extrabold tracking-wider uppercase border shadow-2xs ${iso.Status === 'CRTD'
+                                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                : iso.Status === 'ISOL'
+                                  ? 'bg-sky-50 text-[#006398] border-sky-300 ring-2 ring-sky-500/20'
+                                  : iso.Status === 'NORM'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
                             >
-                              <span className="material-symbols-outlined text-[14px]">edit</span>
-                              <span>Edit / Link</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleOpenDetail(iso)}
-                              className="inline-flex items-center gap-1 rounded-xl bg-[#006398] hover:bg-[#004e78] text-white px-3 py-1.5 text-xs font-mono font-bold shadow-2xs transition-colors cursor-pointer"
-                            >
-                              <span>View Details</span>
-                              <span className="material-symbols-outlined text-[14px]">chevron_right</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Table Bottom Pagination Bar */}
-            <div className="px-5 py-3.5 bg-slate-50/90 rounded-2xl border border-slate-200/90 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-mono">
-              <div className="text-slate-500 flex items-center gap-2 flex-wrap">
-                <span className="flex items-center gap-1.5 text-emerald-700 font-bold">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>Connected to SAP Gateway:</span>
-                </span>
-                <code className="text-slate-800 font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                  /Isolation
-                </code>
-                <span>&middot;</span>
-                <span>
-                  Showing{' '}
-                  <strong className="text-slate-800">
-                    {sortedIsolations.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}
-                  </strong>{' '}
-                  to{' '}
-                  <strong className="text-slate-800">
-                    {Math.min(currentPage * pageSize, sortedIsolations.length)}
-                  </strong>{' '}
-                  of{' '}
-                  <strong className="text-slate-800">{sortedIsolations.length}</strong> certificates
-                  {isolations.length !== sortedIsolations.length && (
-                    <span className="text-slate-400"> (filtered from {isolations.length} total)</span>
-                  )}
-                </span>
+                              <span className={`w-1.5 h-1.5 rounded-full ${iso.Status === 'ISOL' ? 'bg-[#006398] animate-pulse' : iso.Status === 'NORM' ? 'bg-emerald-500' : 'bg-amber-500'
+                                }`}></span>
+                              <span>{iso.Status}</span>
+                            </span>
+                          </td>
+                          <td className="p-3.5">
+                            <div className="font-semibold text-slate-800">{iso.RequestedBy || 'SYSTEM'}</div>
+                            <div className="font-mono text-[10px] text-slate-400 mt-0.5">
+                              {iso.RequestedDate} {iso.RequestedTime}
+                            </div>
+                          </td>
+                          <td className="p-3.5">
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100/90 border border-slate-200/80 px-2.5 py-0.5 font-mono text-[11px] font-bold text-slate-700">
+                              <span className="material-symbols-outlined text-[13px] text-orange-600">key</span>
+                              <span>{iso._Item?.length || 0} point(s)</span>
+                            </span>
+                          </td>
+                          <td className="p-3.5 max-w-xs xl:max-w-md 2xl:max-w-lg text-slate-600" title={iso.description || iso.Remarks || ''}>
+                            {iso.description && (
+                              <div className="font-semibold text-slate-800 truncate">{iso.description}</div>
+                            )}
+                            <div className={`truncate ${iso.description ? 'text-[11px] text-slate-500' : ''}`}>
+                              {iso.Remarks || (!iso.description ? '—' : '')}
+                            </div>
+                          </td>
+                          <td className="p-3.5 text-right whitespace-nowrap">
+                            <div className="flex items-center justify-end gap-2">
+                              {iso.IsTemplate === 'X' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUseCertificateAsTemplate(iso)}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-mono font-bold text-indigo-700 hover:bg-indigo-100 transition shadow-2xs cursor-pointer"
+                                  title="Create new isolation certificate using this template"
+                                >
+                                  <span className="material-symbols-outlined text-[14px]">bookmark_add</span>
+                                  <span>Use</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(iso)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono font-bold text-slate-700 hover:bg-slate-100 hover:text-[#006398] transition shadow-2xs cursor-pointer"
+                                title="Edit Certificate / Link Permit"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">edit</span>
+                                <span>Edit / Link</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenDetail(iso)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-[#006398] hover:bg-[#004e78] text-white px-3 py-1.5 text-xs font-mono font-bold shadow-2xs transition-colors cursor-pointer"
+                              >
+                                <span>View Details</span>
+                                <span className="material-symbols-outlined text-[14px]">chevron_right</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
 
-              {totalPages > 1 && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage(1)}
-                    disabled={currentPage === 1}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold transition shadow-2xs cursor-pointer"
-                    title="First Page"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">first_page</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    disabled={currentPage === 1}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold flex items-center gap-1 transition shadow-2xs cursor-pointer"
-                    title="Previous Page"
-                  >
-                    <span className="material-symbols-outlined text-[15px]">chevron_left</span>
-                    <span className="hidden sm:inline">Prev</span>
-                  </button>
-
-                  <form onSubmit={handlePageJump} className="flex items-center gap-1">
-                    <span className="text-slate-500">Page</span>
-                    <input
-                      type="text"
-                      value={pageJumpInput}
-                      onChange={(e) => setPageJumpInput(e.target.value)}
-                      onBlur={() => setPageJumpInput(String(currentPage))}
-                      className="w-10 text-center py-1 bg-white border border-slate-200 rounded-lg font-bold text-slate-900 shadow-2xs focus:outline-none focus:ring-1 focus:ring-[#006398]"
-                      title="Type page number and press Enter"
-                    />
-                    <span className="text-slate-500">of {totalPages}</span>
-                  </form>
-
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    disabled={currentPage === totalPages}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold flex items-center gap-1 transition shadow-2xs cursor-pointer"
-                    title="Next Page"
-                  >
-                    <span className="hidden sm:inline">Next</span>
-                    <span className="material-symbols-outlined text-[15px]">chevron_right</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage(totalPages)}
-                    disabled={currentPage === totalPages}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold transition shadow-2xs cursor-pointer"
-                    title="Last Page"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">last_page</span>
-                  </button>
+              {/* Table Bottom Pagination Bar */}
+              <div className="px-5 py-3.5 bg-slate-50/90 rounded-2xl border border-slate-200/90 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-mono">
+                <div className="text-slate-500 flex items-center gap-2 flex-wrap">
+                  <span className="flex items-center gap-1.5 text-emerald-700 font-bold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span>Connected to SAP Gateway:</span>
+                  </span>
+                  <code className="text-slate-800 font-bold bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                    /Isolation
+                  </code>
+                  <span>&middot;</span>
+                  <span>
+                    Showing{' '}
+                    <strong className="text-slate-800">
+                      {sortedIsolations.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}
+                    </strong>{' '}
+                    to{' '}
+                    <strong className="text-slate-800">
+                      {Math.min(currentPage * pageSize, sortedIsolations.length)}
+                    </strong>{' '}
+                    of{' '}
+                    <strong className="text-slate-800">{sortedIsolations.length}</strong> certificates
+                    {isolations.length !== sortedIsolations.length && (
+                      <span className="text-slate-400"> (filtered from {isolations.length} total)</span>
+                    )}
+                  </span>
                 </div>
-              )}
+
+                {totalPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(1)}
+                      disabled={currentPage === 1}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold transition shadow-2xs cursor-pointer"
+                      title="First Page"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">first_page</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={currentPage === 1}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold flex items-center gap-1 transition shadow-2xs cursor-pointer"
+                      title="Previous Page"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">chevron_left</span>
+                      <span className="hidden sm:inline">Prev</span>
+                    </button>
+
+                    <form onSubmit={handlePageJump} className="flex items-center gap-1">
+                      <span className="text-slate-500">Page</span>
+                      <input
+                        type="text"
+                        value={pageJumpInput}
+                        onChange={(e) => setPageJumpInput(e.target.value)}
+                        onBlur={() => setPageJumpInput(String(currentPage))}
+                        className="w-10 text-center py-1 bg-white border border-slate-200 rounded-lg font-bold text-slate-900 shadow-2xs focus:outline-none focus:ring-1 focus:ring-[#006398]"
+                        title="Type page number and press Enter"
+                      />
+                      <span className="text-slate-500">of {totalPages}</span>
+                    </form>
+
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={currentPage === totalPages}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold flex items-center gap-1 transition shadow-2xs cursor-pointer"
+                      title="Next Page"
+                    >
+                      <span className="hidden sm:inline">Next</span>
+                      <span className="material-symbols-outlined text-[15px]">chevron_right</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(totalPages)}
+                      disabled={currentPage === totalPages}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold transition shadow-2xs cursor-pointer"
+                      title="Last Page"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">last_page</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </SectionCard>
-      </>
-    )}
+          </SectionCard>
+        </>
+      )}
 
       {/* MODE 2: CERTIFICATE DETAIL / POINTS DOSSIER */}
       {viewMode === 'detail' && selectedIso && (
@@ -1939,15 +1928,14 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                   </span>
                 )}
                 <span
-                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider uppercase ${
-                    selectedIso.Status === 'CRTD'
-                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                      : selectedIso.Status === 'ISOL'
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider uppercase ${selectedIso.Status === 'CRTD'
+                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                    : selectedIso.Status === 'ISOL'
                       ? 'bg-blue-100 text-blue-800 border border-blue-300'
                       : selectedIso.Status === 'NORM'
-                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                      : 'bg-slate-100 text-slate-700'
-                  }`}
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : 'bg-slate-100 text-slate-700'
+                    }`}
                 >
                   {selectedIso.Status}
                 </span>
@@ -2030,10 +2018,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                     {selectedIso.ApprovedDate
                       ? `${selectedIso.ApprovedDate} ${selectedIso.ApprovedTime || ''}`
                       : selectedIso.VerifiedDate
-                      ? `${selectedIso.VerifiedDate} ${selectedIso.VerifiedTime || ''}`
-                      : selectedIso.Status === 'ISOL' || selectedIso.Status === 'NORM'
-                      ? (selectedIso.ApprovedBy ? `Approved by ${selectedIso.ApprovedBy}` : 'Approved in SAP')
-                      : 'Unapproved'}
+                        ? `${selectedIso.VerifiedDate} ${selectedIso.VerifiedTime || ''}`
+                        : selectedIso.Status === 'ISOL' || selectedIso.Status === 'NORM'
+                          ? (selectedIso.ApprovedBy ? `Approved by ${selectedIso.ApprovedBy}` : 'Approved in SAP')
+                          : 'Unapproved'}
                   </span>
                 </div>
                 <div className="rounded-xl bg-slate-50 p-3">
@@ -2047,8 +2035,8 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                     {selectedIso.NormalizedDate
                       ? `${selectedIso.NormalizedDate} ${selectedIso.NormalizedTime || ''}`
                       : selectedIso.Status === 'NORM'
-                      ? 'De-Isolated & Restored'
-                      : 'Not normalized'}
+                        ? 'De-Isolated & Restored'
+                        : 'Not normalized'}
                   </span>
                 </div>
               </div>
@@ -2341,58 +2329,58 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                       })
                     )}
                   </tbody>
-              </table>
-            </div>
+                </table>
+              </div>
 
-            {/* Points Table Pagination Bar (if > 5) */}
-            {selectedIso._Item && selectedIso._Item.length > 5 && (
-              <div className="px-4 py-2.5 bg-slate-50/90 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-500 mt-2">
-                <div className="flex items-center gap-3">
-                  <span>
-                    Showing {(pointsPage - 1) * pointsPageSize + 1} to{' '}
-                    {Math.min(pointsPage * pointsPageSize, selectedIso._Item.length)} of{' '}
-                    {selectedIso._Item.length} physical lock points
-                  </span>
-                  <div className="flex items-center gap-1.5 font-sans">
-                    <span className="text-slate-400">Rows:</span>
-                    <select
-                      value={pointsPageSize}
-                      onChange={(e) => {
-                        setPointsPageSize(Number(e.target.value));
-                        setPointsPage(1);
-                      }}
-                      className="px-2 py-0.5 bg-white border border-slate-200 rounded-md font-sans text-xs text-slate-700 outline-none focus:border-[#006398] cursor-pointer"
+              {/* Points Table Pagination Bar (if > 5) */}
+              {selectedIso._Item && selectedIso._Item.length > 5 && (
+                <div className="px-4 py-2.5 bg-slate-50/90 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-500 mt-2">
+                  <div className="flex items-center gap-3">
+                    <span>
+                      Showing {(pointsPage - 1) * pointsPageSize + 1} to{' '}
+                      {Math.min(pointsPage * pointsPageSize, selectedIso._Item.length)} of{' '}
+                      {selectedIso._Item.length} physical lock points
+                    </span>
+                    <div className="flex items-center gap-1.5 font-sans">
+                      <span className="text-slate-400">Rows:</span>
+                      <select
+                        value={pointsPageSize}
+                        onChange={(e) => {
+                          setPointsPageSize(Number(e.target.value));
+                          setPointsPage(1);
+                        }}
+                        className="px-2 py-0.5 bg-white border border-slate-200 rounded-md font-sans text-xs text-slate-700 outline-none focus:border-[#006398] cursor-pointer"
+                      >
+                        <option value={5}>5</option>
+                        <option value={10}>10</option>
+                        <option value={25}>25</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPointsPage((p) => Math.max(1, p - 1))}
+                      disabled={pointsPage === 1}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 disabled:opacity-40 font-bold hover:bg-slate-100 shadow-2xs cursor-pointer"
                     >
-                      <option value={5}>5</option>
-                      <option value={10}>10</option>
-                      <option value={25}>25</option>
-                    </select>
+                      Prev
+                    </button>
+                    <span className="font-bold text-slate-800 px-1">
+                      {pointsPage} / {totalPointsPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPointsPage((p) => Math.min(totalPointsPages, p + 1))}
+                      disabled={pointsPage === totalPointsPages}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 disabled:opacity-40 font-bold hover:bg-slate-100 shadow-2xs cursor-pointer"
+                    >
+                      Next
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPointsPage((p) => Math.max(1, p - 1))}
-                    disabled={pointsPage === 1}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 disabled:opacity-40 font-bold hover:bg-slate-100 shadow-2xs cursor-pointer"
-                  >
-                    Prev
-                  </button>
-                  <span className="font-bold text-slate-800 px-1">
-                    {pointsPage} / {totalPointsPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPointsPage((p) => Math.min(totalPointsPages, p + 1))}
-                    disabled={pointsPage === totalPointsPages}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 disabled:opacity-40 font-bold hover:bg-slate-100 shadow-2xs cursor-pointer"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
-          </SectionCard>
+              )}
+            </SectionCard>
           </div>
 
           {/* Isolation Lifecycle History */}
@@ -2403,13 +2391,12 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
             subtitle="Chronological milestone transitions and authorization actors recorded in SAP S/4HANA."
             icon="timeline"
             badge={
-              <span className={`px-2.5 py-0.5 rounded-full font-mono text-xs font-bold border ${
-                selectedIso.Status === 'NORM'
-                  ? 'bg-teal-50 text-teal-800 border-teal-200'
-                  : selectedIso.Status === 'ISOL'
+              <span className={`px-2.5 py-0.5 rounded-full font-mono text-xs font-bold border ${selectedIso.Status === 'NORM'
+                ? 'bg-teal-50 text-teal-800 border-teal-200'
+                : selectedIso.Status === 'ISOL'
                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                   : 'bg-amber-50 text-amber-800 border-amber-200'
-              }`}>
+                }`}>
                 STATUS: {selectedIso.Status}
               </span>
             }
@@ -2449,15 +2436,13 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                 {(() => {
                   const isApprovedStage = selectedIso.Status === 'ISOL' || selectedIso.Status === 'NORM' || Boolean(selectedIso.ApprovedBy);
                   return (
-                    <div className={`rounded-xl border p-3.5 shadow-2xs relative ${
-                      isApprovedStage ? 'border-emerald-200 bg-emerald-50/30' : 'border-amber-200 bg-amber-50/30'
-                    }`}>
+                    <div className={`rounded-xl border p-3.5 shadow-2xs relative ${isApprovedStage ? 'border-emerald-200 bg-emerald-50/30' : 'border-amber-200 bg-amber-50/30'
+                      }`}>
                       <div className="flex items-center justify-between mb-2">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                          isApprovedStage
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-amber-50 text-amber-800 border-amber-200'
-                        }`}>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${isApprovedStage
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}>
                           STAGE 2 · ISOL
                         </span>
                         {isApprovedStage ? (
@@ -2484,10 +2469,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                           {selectedIso.ApprovedDate
                             ? `${selectedIso.ApprovedDate} ${selectedIso.ApprovedTime || ''}`
                             : selectedIso.VerifiedDate
-                            ? `${selectedIso.VerifiedDate} ${selectedIso.VerifiedTime || ''}`
-                            : isApprovedStage
-                            ? 'Approved in SAP'
-                            : 'Awaiting field approval'}
+                              ? `${selectedIso.VerifiedDate} ${selectedIso.VerifiedTime || ''}`
+                              : isApprovedStage
+                                ? 'Approved in SAP'
+                                : 'Awaiting field approval'}
                         </p>
                         <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
                           {isApprovedStage
@@ -2503,15 +2488,13 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                 {(() => {
                   const isNormStage = selectedIso.Status === 'NORM' || Boolean(selectedIso.NormalizedBy);
                   return (
-                    <div className={`rounded-xl border p-3.5 shadow-2xs relative ${
-                      isNormStage ? 'border-teal-200 bg-teal-50/40' : 'border-slate-200 bg-slate-50/50'
-                    }`}>
+                    <div className={`rounded-xl border p-3.5 shadow-2xs relative ${isNormStage ? 'border-teal-200 bg-teal-50/40' : 'border-slate-200 bg-slate-50/50'
+                      }`}>
                       <div className="flex items-center justify-between mb-2">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                          isNormStage
-                            ? 'bg-teal-50 text-teal-800 border-teal-200'
-                            : 'bg-slate-100 text-slate-600 border-slate-200'
-                        }`}>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${isNormStage
+                          ? 'bg-teal-50 text-teal-800 border-teal-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}>
                           STAGE 3 · NORM
                         </span>
                         {isNormStage ? (
@@ -2538,8 +2521,8 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                           {selectedIso.NormalizedDate
                             ? `${selectedIso.NormalizedDate} ${selectedIso.NormalizedTime || ''}`
                             : isNormStage
-                            ? 'De-Isolated & Restored'
-                            : 'Active in field'}
+                              ? 'De-Isolated & Restored'
+                              : 'Active in field'}
                         </p>
                         <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
                           {isNormStage
@@ -2615,13 +2598,12 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                             <td className="p-2.5 whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
                                 <span
-                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                    objType === 'ISOL_ITEM'
-                                      ? 'bg-purple-50 text-purple-800 border-purple-200'
-                                      : objType === 'ISOLATION'
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${objType === 'ISOL_ITEM'
+                                    ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                    : objType === 'ISOLATION'
                                       ? 'bg-amber-50 text-amber-800 border-amber-200'
                                       : 'bg-sky-50 text-sky-800 border-sky-200'
-                                  }`}
+                                    }`}
                                 >
                                   {objType}
                                 </span>
@@ -2632,25 +2614,24 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                             {/* 2. Action */}
                             <td className="p-2.5 whitespace-nowrap">
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold border ${
-                                  log.Action === 'CREATE'
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : log.Action === 'APPROVE'
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold border ${log.Action === 'CREATE'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : log.Action === 'APPROVE'
                                     ? 'bg-teal-50 text-teal-800 border-teal-200'
                                     : log.Action === 'NORMALIZE'
-                                    ? 'bg-cyan-50 text-cyan-800 border-cyan-200'
-                                    : log.Action === 'NORMALIZE_ITEM'
-                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                                    : log.Action === 'WORK_COMPLETE'
-                                    ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                    : log.Action === 'ACCEPTOR_CLOSE'
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : log.Action === 'AREA_OPERATOR_CLOSE'
-                                    ? 'bg-purple-50 text-purple-800 border-purple-200'
-                                    : log.Action === 'ISSUER_CLOSE'
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : 'bg-slate-100 text-slate-800 border-slate-300'
-                                }`}
+                                      ? 'bg-cyan-50 text-cyan-800 border-cyan-200'
+                                      : log.Action === 'NORMALIZE_ITEM'
+                                        ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                        : log.Action === 'WORK_COMPLETE'
+                                          ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                          : log.Action === 'ACCEPTOR_CLOSE'
+                                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                            : log.Action === 'AREA_OPERATOR_CLOSE'
+                                              ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                              : log.Action === 'ISSUER_CLOSE'
+                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                                : 'bg-slate-100 text-slate-800 border-slate-300'
+                                  }`}
                               >
                                 {log.Action}
                               </span>
@@ -2660,19 +2641,18 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                             <td className="p-2.5 whitespace-nowrap">
                               {newStat && newStat !== '(blank)' ? (
                                 <span
-                                  className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
-                                    newStat === 'CRTD'
-                                      ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                      : newStat === 'ISOL' || newStat === 'APPR'
+                                  className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${newStat === 'CRTD'
+                                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                    : newStat === 'ISOL' || newStat === 'APPR'
                                       ? 'bg-orange-50 text-orange-700 border-orange-200'
                                       : newStat === 'NORM'
-                                      ? 'bg-teal-50 text-teal-700 border-teal-200'
-                                      : newStat === 'CLSD'
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                      : newStat === 'ACTV'
-                                      ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                      : 'bg-slate-100 text-slate-700 border-slate-200'
-                                  }`}
+                                        ? 'bg-teal-50 text-teal-700 border-teal-200'
+                                        : newStat === 'CLSD'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : newStat === 'ACTV'
+                                            ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                                    }`}
                                 >
                                   {newStat}
                                 </span>
@@ -2803,11 +2783,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                         <button
                           type="button"
                           onClick={() => setIsoAuditFilterTab('ALL')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${
-                            isoAuditFilterTab === 'ALL'
-                              ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${isoAuditFilterTab === 'ALL'
+                            ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                            }`}
                         >
                           <span className="material-symbols-outlined text-[14px]">list_alt</span>
                           <span>All Events ({sortedAuditLogs.length})</span>
@@ -2816,11 +2795,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                         <button
                           type="button"
                           onClick={() => setIsoAuditFilterTab('CERT')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${
-                            isoAuditFilterTab === 'CERT'
-                              ? 'bg-white text-amber-900 shadow-2xs border border-amber-200'
-                              : 'text-slate-600 hover:text-amber-900 hover:bg-white/50'
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${isoAuditFilterTab === 'CERT'
+                            ? 'bg-white text-amber-900 shadow-2xs border border-amber-200'
+                            : 'text-slate-600 hover:text-amber-900 hover:bg-white/50'
+                            }`}
                         >
                           <span className="material-symbols-outlined text-[14px] text-amber-600">verified</span>
                           <span>Certificate ({certLogs.length})</span>
@@ -2829,11 +2807,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                         <button
                           type="button"
                           onClick={() => setIsoAuditFilterTab('ITEMS')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${
-                            isoAuditFilterTab === 'ITEMS'
-                              ? 'bg-white text-purple-900 shadow-2xs border border-purple-200'
-                              : 'text-slate-600 hover:text-purple-900 hover:bg-white/50'
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${isoAuditFilterTab === 'ITEMS'
+                            ? 'bg-white text-purple-900 shadow-2xs border border-purple-200'
+                            : 'text-slate-600 hover:text-purple-900 hover:bg-white/50'
+                            }`}
                         >
                           <span className="material-symbols-outlined text-[14px] text-purple-600">checklist</span>
                           <span>Point Items ({itemLogs.length})</span>
@@ -2843,11 +2820,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                           <button
                             type="button"
                             onClick={() => setIsoAuditFilterTab('PERMIT')}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${
-                              isoAuditFilterTab === 'PERMIT'
-                                ? 'bg-white text-blue-900 shadow-2xs border border-blue-200'
-                                : 'text-slate-600 hover:text-blue-900 hover:bg-white/50'
-                            }`}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${isoAuditFilterTab === 'PERMIT'
+                              ? 'bg-white text-blue-900 shadow-2xs border border-blue-200'
+                              : 'text-slate-600 hover:text-blue-900 hover:bg-white/50'
+                              }`}
                           >
                             <span className="material-symbols-outlined text-[14px] text-blue-600">description</span>
                             <span>Permit Log ({permitLogs.length})</span>
@@ -2857,11 +2833,10 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                         <button
                           type="button"
                           onClick={() => setIsoAuditFilterTab('SEPARATE')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${
-                            isoAuditFilterTab === 'SEPARATE'
-                              ? 'bg-[#006398] text-white shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold transition ${isoAuditFilterTab === 'SEPARATE'
+                            ? 'bg-[#006398] text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                            }`}
                         >
                           <span className="material-symbols-outlined text-[14px]">splitscreen</span>
                           <span>Show Separately</span>
@@ -3041,350 +3016,350 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
           >
             <div className="space-y-6">
 
-            {/* Template Quick-Use Banner */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/90 via-sky-50/70 to-slate-50 border border-indigo-200/90 shadow-2xs">
-              <div className="flex items-center gap-2.5">
-                <span className="material-symbols-outlined text-[22px] text-indigo-700">bookmark_star</span>
-                <div>
-                  <span className="text-xs font-bold text-indigo-950">
-                    Need standard zero-energy isolation points?
-                  </span>
-                  <p className="text-[11px] text-indigo-800/80">
-                    Adopt pre-engineered corporate master templates (Pump, Vessel Blinding, MCC LOTO, DBB Piping) to prefill points and tags.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowTemplateModal(true)}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold text-xs shadow-xs transition cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[16px]">bookmark</span>
-                <span>Use Isolation Template</span>
-              </button>
-            </div>
-
-            {/* Header Level Form */}
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="text-xs font-semibold text-slate-700">
-                Linked Permit Number (Optional)
-                <input
-                  type="text"
-                  list="available-permits-list"
-                  placeholder="e.g. 0000000014"
-                  value={createPermitNo}
-                  onChange={(e) => setCreatePermitNo(e.target.value.toUpperCase())}
-                  maxLength={10}
-                  className="mt-1 block w-full rounded-lg border border-slate-300 p-2 font-mono text-xs outline-none focus:border-[#006398]"
-                />
-              </label>
-
-              <label className="text-xs font-semibold text-slate-700">
-                Requested By
-                <input
-                  type="text"
-                  disabled
-                  value={user?.id || ''}
-                  className="mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-xs text-slate-500 cursor-not-allowed"
-                />
-              </label>
-
-              <label className="text-xs font-semibold text-slate-700">
-                <span className="flex items-center justify-between">
-                  <span>Description of the Isolation</span>
-                  <span className="font-mono text-[10px] text-slate-400 font-normal">description</span>
-                </span>
-                <input
-                  type="text"
-                  placeholder="e.g. Primary pump electrical & mechanical isolation"
-                  value={createDescription}
-                  onChange={(e) => setCreateDescription(e.target.value)}
-                  maxLength={255}
-                  className="mt-1 block w-full rounded-lg border border-slate-300 p-2 text-xs outline-none focus:border-[#006398]"
-                />
-              </label>
-
-              <label className="text-xs font-semibold text-slate-700">
-                <span className="flex items-center justify-between">
-                  <span>Isolation Scope / Remarks</span>
-                  <span className="font-mono text-[10px] text-slate-400 font-normal">Remarks</span>
-                </span>
-                <input
-                  type="text"
-                  placeholder="e.g. Pump P-101 motor overhaul isolation"
-                  value={createRemarks}
-                  onChange={(e) => setCreateRemarks(e.target.value)}
-                  maxLength={255}
-                  className="mt-1 block w-full rounded-lg border border-slate-300 p-2 text-xs outline-none focus:border-[#006398]"
-                />
-              </label>
-            </div>
-
-            {/* Points Builder */}
-            <div className="space-y-3 pt-4 border-t">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm">
-                    Isolation Points Registry (_Item)
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    At least one engineered isolation point is required.
-                  </p>
+              {/* Template Quick-Use Banner */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/90 via-sky-50/70 to-slate-50 border border-indigo-200/90 shadow-2xs">
+                <div className="flex items-center gap-2.5">
+                  <span className="material-symbols-outlined text-[22px] text-indigo-700">bookmark_star</span>
+                  <div>
+                    <span className="text-xs font-bold text-indigo-950">
+                      Need standard zero-energy isolation points?
+                    </span>
+                    <p className="text-[11px] text-indigo-800/80">
+                      Adopt pre-engineered corporate master templates (Pump, Vessel Blinding, MCC LOTO, DBB Piping) to prefill points and tags.
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={handleAddPointRow}
-                  className="inline-flex items-center gap-1 rounded-lg border border-dashed border-[#006398] bg-sky-50/50 px-3 py-1.5 text-xs font-bold text-[#006398] hover:bg-sky-50"
+                  onClick={() => setShowTemplateModal(true)}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold text-xs shadow-xs transition cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-[16px]">add</span>
-                  Add Point
+                  <span className="material-symbols-outlined text-[16px]">bookmark</span>
+                  <span>Use Isolation Template</span>
                 </button>
               </div>
 
-              <div className="space-y-3">
-                {createPoints.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center bg-slate-50">
-                    <span className="material-symbols-outlined text-[28px] text-slate-400 mb-1">
-                      format_list_bulleted
-                    </span>
-                    <p className="text-xs font-semibold text-slate-700">No isolation points added</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      You can save this certificate as Header-Only (_Item: []), or click "Add Point" to configure isolation points.
+              {/* Header Level Form */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  Linked Permit Number (Optional)
+                  <input
+                    type="text"
+                    list="available-permits-list"
+                    placeholder="e.g. 0000000014"
+                    value={createPermitNo}
+                    onChange={(e) => setCreatePermitNo(e.target.value.toUpperCase())}
+                    maxLength={10}
+                    className="mt-1 block w-full rounded-lg border border-slate-300 p-2 font-mono text-xs outline-none focus:border-[#006398]"
+                  />
+                </label>
+
+                <label className="text-xs font-semibold text-slate-700">
+                  Requested By
+                  <input
+                    type="text"
+                    disabled
+                    value={user?.id || ''}
+                    className="mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-xs text-slate-500 cursor-not-allowed"
+                  />
+                </label>
+
+                <label className="text-xs font-semibold text-slate-700">
+                  <span className="flex items-center justify-between">
+                    <span>Description of the Isolation</span>
+                    <span className="font-mono text-[10px] text-slate-400 font-normal">description</span>
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Primary pump electrical & mechanical isolation"
+                    value={createDescription}
+                    onChange={(e) => setCreateDescription(e.target.value)}
+                    maxLength={255}
+                    className="mt-1 block w-full rounded-lg border border-slate-300 p-2 text-xs outline-none focus:border-[#006398]"
+                  />
+                </label>
+
+                <label className="text-xs font-semibold text-slate-700">
+                  <span className="flex items-center justify-between">
+                    <span>Isolation Scope / Remarks</span>
+                    <span className="font-mono text-[10px] text-slate-400 font-normal">Remarks</span>
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Pump P-101 motor overhaul isolation"
+                    value={createRemarks}
+                    onChange={(e) => setCreateRemarks(e.target.value)}
+                    maxLength={255}
+                    className="mt-1 block w-full rounded-lg border border-slate-300 p-2 text-xs outline-none focus:border-[#006398]"
+                  />
+                </label>
+              </div>
+
+              {/* Points Builder */}
+              <div className="space-y-3 pt-4 border-t">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm">
+                      Isolation Points Registry (_Item)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      At least one engineered isolation point is required.
                     </p>
-                    <button
-                      type="button"
-                      onClick={handleAddPointRow}
-                      className="mt-3 inline-flex items-center gap-1 rounded-lg bg-[#006398] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#004f7a]"
-                    >
-                      <span className="material-symbols-outlined text-[14px]">add</span>
-                      Add First Point
-                    </button>
                   </div>
-                ) : (
-                  createPoints.map((point, idx) => (
-                    <div
-                      key={idx}
-                      className="relative rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition-all hover:border-slate-300"
-                    >
-                      <div className="flex items-center justify-between mb-3 border-b border-slate-200/80 pb-2">
-                        <span className="font-mono text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                          <span className="material-symbols-outlined text-[16px] text-orange-600">
-                            pin_drop
-                          </span>
-                          Isolation Point #{idx + 1}
-                        </span>
-                        {createPoints.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemovePointRow(idx)}
-                            className="text-xs text-rose-600 hover:underline flex items-center gap-0.5"
-                          >
-                            <span className="material-symbols-outlined text-[14px]">delete</span>
-                            Remove
-                          </button>
-                        )}
-                      </div>
+                  <button
+                    type="button"
+                    onClick={handleAddPointRow}
+                    className="inline-flex items-center gap-1 rounded-lg border border-dashed border-[#006398] bg-sky-50/50 px-3 py-1.5 text-xs font-bold text-[#006398] hover:bg-sky-50"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">add</span>
+                    Add Point
+                  </button>
+                </div>
 
-                    <div className="grid gap-3 sm:grid-cols-4 text-xs">
-                      <label>
-                        <span className="text-[11px] font-medium text-slate-600">Ref Type *</span>
-                        <select
-                          value={point.ReferenceType}
-                          onChange={(e) => handlePointChange(idx, 'ReferenceType', e.target.value)}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono"
-                        >
-                          <option value="EQUI">EQUI — Equipment</option>
-                          <option value="FLOC">FLOC — Functional Location</option>
-                        </select>
-                      </label>
-
-                      <label>
-                        <span className="text-[11px] font-medium text-slate-600">Reference ID *</span>
-                        <input
-                          type="text"
-                          required
-                          placeholder="e.g. 10000001"
-                          value={point.ReferenceId}
-                          onChange={(e) => handlePointChange(idx, 'ReferenceId', e.target.value)}
-                          maxLength={30}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono"
-                        />
-                      </label>
-
-                      <label className="sm:col-span-2">
-                        <span className="text-[11px] font-medium text-slate-600">Physical Point Name *</span>
-                        <input
-                          type="text"
-                          required
-                          placeholder="e.g. P-101 SUCTION VALVE / MAIN BREAKER MCC-01"
-                          value={point.IsolationPoint}
-                          onChange={(e) =>
-                            handlePointChange(idx, 'IsolationPoint', e.target.value.toUpperCase())
-                          }
-                          maxLength={60}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono font-bold"
-                        />
-                      </label>
-
-                      <label>
-                        <span className="text-[11px] font-medium text-slate-600">Discipline / Type *</span>
-                        <select
-                          value={point.IsolType}
-                          onChange={(e) => handlePointChange(idx, 'IsolType', e.target.value)}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs"
-                        >
-                          {(isolationTypes.length > 0 ? isolationTypes : [
-                            { Config_Code: 'ELEC', Config_Desc: 'ELECTRICAL' },
-                            { Config_Code: 'INHOVR', Config_Desc: 'INHIBITS AND OVERRIDES' },
-                            { Config_Code: 'MECH', Config_Desc: 'PROCESS/MECHANICAL' }
-                          ]).map((t) => (
-                            <option key={t.Config_Code} value={t.Config_Code}>
-                              {t.Config_Desc} ({t.Config_Code})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label>
-                        <span className="text-[11px] font-medium text-slate-600">Isolation Method *</span>
-                        <select
-                          value={point.IsolMethod}
-                          onChange={(e) => handlePointChange(idx, 'IsolMethod', e.target.value)}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs"
-                        >
-                          {(isolMethods.length > 0 ? isolMethods : [
-                            { Config_Code: 'VALVE', Config_Desc: 'VALVE' },
-                            { Config_Code: 'VALVE_CC', Config_Desc: 'VALVE (C/C)' },
-                            { Config_Code: 'VALVE_CO', Config_Desc: 'VALVE (C/O)' },
-                            { Config_Code: 'CB_RIRO', Config_Desc: 'CIRCUIT BREAKER (RI/RO)' },
-                            { Config_Code: 'BREAKER', Config_Desc: 'CIRCUIT BREAKER' },
-                            { Config_Code: 'BLIND', Config_Desc: 'BLIND / SPADE' },
-                            { Config_Code: 'FUSE', Config_Desc: 'FUSE' },
-                            { Config_Code: 'SPADE_INS', Config_Desc: 'SPADE INSERTED' },
-                            { Config_Code: 'LOCKBOX_LR', Config_Desc: 'LOCKBOX/HASP (L/R)' }
-                          ]).map((m) => (
-                            <option key={m.Config_Code} value={m.Config_Code}>
-                              {m.Config_Desc} ({m.Config_Code})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label>
-                        <span className="text-[11px] font-medium text-slate-600">Isolated State *</span>
-                        <select
-                          value={point.IsolatedState}
-                          onChange={(e) => handlePointChange(idx, 'IsolatedState', e.target.value)}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs"
-                        >
-                          {(isolatedStates.length > 0 ? isolatedStates : [
-                            { Config_Code: 'CLOSED', Config_Desc: 'CLOSED' },
-                            { Config_Code: 'OPEN', Config_Desc: 'OPEN' },
-                            { Config_Code: 'LOCKED', Config_Desc: 'LOCKED' },
-                            { Config_Code: 'RACKED_OUT', Config_Desc: 'RACKED OUT' },
-                            { Config_Code: 'APPLIED', Config_Desc: 'APPLIED' }
-                          ]).map((s) => (
-                            <option key={s.Config_Code} value={s.Config_Code}>
-                              {s.Config_Desc} ({s.Config_Code})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label>
-                        <span className="text-[11px] font-medium text-slate-600">
-                          Lock / Tag #{' '}
-                          {isLockTagRequiredForIsolType(point.IsolType) ? (
-                            <span className="text-red-500">*</span>
-                          ) : (
-                            <span className="text-[10px] font-normal text-slate-400">(Assigned at approval)</span>
-                          )}
-                        </span>
-                        <input
-                          type="text"
-                          required={isLockTagRequiredForIsolType(point.IsolType)}
-                          placeholder={isLockTagRequiredForIsolType(point.IsolType) ? 'e.g. LT-0001' : 'Optional (at approval)'}
-                          value={point.LockTagNo}
-                          onChange={(e) =>
-                            handlePointChange(idx, 'LockTagNo', e.target.value.toUpperCase())
-                          }
-                          maxLength={30}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono font-bold"
-                        />
-                      </label>
-
-                      <label className="sm:col-span-4">
-                        <span className="text-[11px] font-medium text-slate-600">Point Remarks</span>
-                        <input
-                          type="text"
-                          placeholder="e.g. Double block and bleed confirmed with field operator"
-                          value={point.Remarks}
-                          onChange={(e) => handlePointChange(idx, 'Remarks', e.target.value)}
-                          maxLength={255}
-                          className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 text-xs"
-                        />
-                      </label>
+                <div className="space-y-3">
+                  {createPoints.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center bg-slate-50">
+                      <span className="material-symbols-outlined text-[28px] text-slate-400 mb-1">
+                        format_list_bulleted
+                      </span>
+                      <p className="text-xs font-semibold text-slate-700">No isolation points added</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        You can save this certificate as Header-Only (_Item: []), or click "Add Point" to configure isolation points.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleAddPointRow}
+                        className="mt-3 inline-flex items-center gap-1 rounded-lg bg-[#006398] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#004f7a]"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">add</span>
+                        Add First Point
+                      </button>
                     </div>
-                  </div>
-                ))
-              )}
-              </div>
-            </div>
+                  ) : (
+                    createPoints.map((point, idx) => (
+                      <div
+                        key={idx}
+                        className="relative rounded-xl border border-slate-200 bg-slate-50/60 p-4 transition-all hover:border-slate-300"
+                      >
+                        <div className="flex items-center justify-between mb-3 border-b border-slate-200/80 pb-2">
+                          <span className="font-mono text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[16px] text-orange-600">
+                              pin_drop
+                            </span>
+                            Isolation Point #{idx + 1}
+                          </span>
+                          {createPoints.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePointRow(idx)}
+                              className="text-xs text-rose-600 hover:underline flex items-center gap-0.5"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">delete</span>
+                              Remove
+                            </button>
+                          )}
+                        </div>
 
-            {/* Reusable Isolation Template Toggle */}
-            <div className="flex items-center justify-between p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
-              <div className="space-y-0.5">
-                <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[17px] text-indigo-700">bookmark</span>
-                  Save as Reusable Isolation Template (IsTemplate = &apos;X&apos;)
-                </span>
-                <p className="text-[11px] text-indigo-800/80">
-                  Serializes <code className="font-mono text-indigo-700 font-bold">IsTemplate = &apos;X&apos;</code> to SAP OData backend &amp; saves this certificate as a reusable template for future permits.
-                </p>
+                        <div className="grid gap-3 sm:grid-cols-4 text-xs">
+                          <label>
+                            <span className="text-[11px] font-medium text-slate-600">Ref Type *</span>
+                            <select
+                              value={point.ReferenceType}
+                              onChange={(e) => handlePointChange(idx, 'ReferenceType', e.target.value)}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono"
+                            >
+                              <option value="EQUI">EQUI — Equipment</option>
+                              <option value="FLOC">FLOC — Functional Location</option>
+                            </select>
+                          </label>
+
+                          <label>
+                            <span className="text-[11px] font-medium text-slate-600">Reference ID *</span>
+                            <input
+                              type="text"
+                              required
+                              placeholder="e.g. 10000001"
+                              value={point.ReferenceId}
+                              onChange={(e) => handlePointChange(idx, 'ReferenceId', e.target.value)}
+                              maxLength={30}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono"
+                            />
+                          </label>
+
+                          <label className="sm:col-span-2">
+                            <span className="text-[11px] font-medium text-slate-600">Physical Point Name *</span>
+                            <input
+                              type="text"
+                              required
+                              placeholder="e.g. P-101 SUCTION VALVE / MAIN BREAKER MCC-01"
+                              value={point.IsolationPoint}
+                              onChange={(e) =>
+                                handlePointChange(idx, 'IsolationPoint', e.target.value.toUpperCase())
+                              }
+                              maxLength={60}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono font-bold"
+                            />
+                          </label>
+
+                          <label>
+                            <span className="text-[11px] font-medium text-slate-600">Discipline / Type *</span>
+                            <select
+                              value={point.IsolType}
+                              onChange={(e) => handlePointChange(idx, 'IsolType', e.target.value)}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs"
+                            >
+                              {(isolationTypes.length > 0 ? isolationTypes : [
+                                { Config_Code: 'ELEC', Config_Desc: 'ELECTRICAL' },
+                                { Config_Code: 'INHOVR', Config_Desc: 'INHIBITS AND OVERRIDES' },
+                                { Config_Code: 'MECH', Config_Desc: 'PROCESS/MECHANICAL' }
+                              ]).map((t) => (
+                                <option key={t.Config_Code} value={t.Config_Code}>
+                                  {t.Config_Desc} ({t.Config_Code})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label>
+                            <span className="text-[11px] font-medium text-slate-600">Isolation Method *</span>
+                            <select
+                              value={point.IsolMethod}
+                              onChange={(e) => handlePointChange(idx, 'IsolMethod', e.target.value)}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs"
+                            >
+                              {(isolMethods.length > 0 ? isolMethods : [
+                                { Config_Code: 'VALVE', Config_Desc: 'VALVE' },
+                                { Config_Code: 'VALVE_CC', Config_Desc: 'VALVE (C/C)' },
+                                { Config_Code: 'VALVE_CO', Config_Desc: 'VALVE (C/O)' },
+                                { Config_Code: 'CB_RIRO', Config_Desc: 'CIRCUIT BREAKER (RI/RO)' },
+                                { Config_Code: 'BREAKER', Config_Desc: 'CIRCUIT BREAKER' },
+                                { Config_Code: 'BLIND', Config_Desc: 'BLIND / SPADE' },
+                                { Config_Code: 'FUSE', Config_Desc: 'FUSE' },
+                                { Config_Code: 'SPADE_INS', Config_Desc: 'SPADE INSERTED' },
+                                { Config_Code: 'LOCKBOX_LR', Config_Desc: 'LOCKBOX/HASP (L/R)' }
+                              ]).map((m) => (
+                                <option key={m.Config_Code} value={m.Config_Code}>
+                                  {m.Config_Desc} ({m.Config_Code})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label>
+                            <span className="text-[11px] font-medium text-slate-600">Isolated State *</span>
+                            <select
+                              value={point.IsolatedState}
+                              onChange={(e) => handlePointChange(idx, 'IsolatedState', e.target.value)}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs"
+                            >
+                              {(isolatedStates.length > 0 ? isolatedStates : [
+                                { Config_Code: 'CLOSED', Config_Desc: 'CLOSED' },
+                                { Config_Code: 'OPEN', Config_Desc: 'OPEN' },
+                                { Config_Code: 'LOCKED', Config_Desc: 'LOCKED' },
+                                { Config_Code: 'RACKED_OUT', Config_Desc: 'RACKED OUT' },
+                                { Config_Code: 'APPLIED', Config_Desc: 'APPLIED' }
+                              ]).map((s) => (
+                                <option key={s.Config_Code} value={s.Config_Code}>
+                                  {s.Config_Desc} ({s.Config_Code})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label>
+                            <span className="text-[11px] font-medium text-slate-600">
+                              Lock / Tag #{' '}
+                              {isLockTagRequiredForIsolType(point.IsolType) ? (
+                                <span className="text-red-500">*</span>
+                              ) : (
+                                <span className="text-[10px] font-normal text-slate-400">(Assigned at approval)</span>
+                              )}
+                            </span>
+                            <input
+                              type="text"
+                              required={isLockTagRequiredForIsolType(point.IsolType)}
+                              placeholder={isLockTagRequiredForIsolType(point.IsolType) ? 'e.g. LT-0001' : 'Optional (at approval)'}
+                              value={point.LockTagNo}
+                              onChange={(e) =>
+                                handlePointChange(idx, 'LockTagNo', e.target.value.toUpperCase())
+                              }
+                              maxLength={30}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 font-mono font-bold"
+                            />
+                          </label>
+
+                          <label className="sm:col-span-4">
+                            <span className="text-[11px] font-medium text-slate-600">Point Remarks</span>
+                            <input
+                              type="text"
+                              placeholder="e.g. Double block and bleed confirmed with field operator"
+                              value={point.Remarks}
+                              onChange={(e) => handlePointChange(idx, 'Remarks', e.target.value)}
+                              maxLength={255}
+                              className="mt-1 block w-full rounded border border-slate-300 bg-white p-2 text-xs"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-4">
-                <input
-                  type="checkbox"
-                  checked={createIsTemplate}
-                  onChange={(e) => setCreateIsTemplate(e.target.checked)}
-                  className="sr-only peer"
+
+              {/* Reusable Isolation Template Toggle */}
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[17px] text-indigo-700">bookmark</span>
+                    Save as Reusable Isolation Template (IsTemplate = &apos;X&apos;)
+                  </span>
+                  <p className="text-[11px] text-indigo-800/80">
+                    Serializes <code className="font-mono text-indigo-700 font-bold">IsTemplate = &apos;X&apos;</code> to SAP OData backend &amp; saves this certificate as a reusable template for future permits.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-4">
+                  <input
+                    type="checkbox"
+                    checked={createIsTemplate}
+                    onChange={(e) => setCreateIsTemplate(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-200 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                </label>
+              </div>
+
+              {/* Staged DMS Attachments for New Certificate */}
+              <div className="pt-2">
+                <AttachmentManager
+                  objectType="ISOLATION"
+                  stagedFiles={createAttachments}
+                  onStagedFilesChange={setCreateAttachments}
+                  title="Isolation Attachments & Lockout Diagrams (SAP DMS)"
+                  description="Attach P&IDs, electrical single-line diagrams (SLD), blind lists, or LOTO procedures (max 10 MiB per file). Staged files will be automatically uploaded and linked to this isolation certificate in SAP DMS upon creation."
                 />
-                <div className="w-11 h-6 bg-slate-200 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
-              </label>
-            </div>
+              </div>
 
-            {/* Staged DMS Attachments for New Certificate */}
-            <div className="pt-2">
-              <AttachmentManager
-                objectType="ISOLATION"
-                stagedFiles={createAttachments}
-                onStagedFilesChange={setCreateAttachments}
-                title="Isolation Attachments & Lockout Diagrams (SAP DMS)"
-                description="Attach P&IDs, electrical single-line diagrams (SLD), blind lists, or LOTO procedures (max 10 MiB per file). Staged files will be automatically uploaded and linked to this isolation certificate in SAP DMS upon creation."
-              />
+              {/* Submission Actions */}
+              <div className="flex items-center justify-end gap-3 pt-4 border-t">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting || saveUncertain}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#006398] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#004f7a] shadow-sm disabled:opacity-50 transition-colors"
+                >
+                  {isSubmitting && (
+                    <span className="h-4 w-4 rounded-full border-2 border-white border-t-transparent animate-spin"></span>
+                  )}
+                  <span>Save Isolation Certificate to SAP</span>
+                </button>
+              </div>
             </div>
-
-            {/* Submission Actions */}
-            <div className="flex items-center justify-end gap-3 pt-4 border-t">
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isSubmitting || saveUncertain}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#006398] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#004f7a] shadow-sm disabled:opacity-50 transition-colors"
-              >
-                {isSubmitting && (
-                  <span className="h-4 w-4 rounded-full border-2 border-white border-t-transparent animate-spin"></span>
-                )}
-                <span>Save Isolation Certificate to SAP</span>
-              </button>
-            </div>
-          </div>
           </SectionCard>
         </form>
       )}
@@ -3421,16 +3396,15 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                   </div>
                   <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500">
                     <span className="inline-flex items-center gap-1.5 font-medium">
-                      <span className={`w-2 h-2 rounded-full ${
-                        editingIso.Status === 'APPR'
-                          ? 'bg-emerald-500'
-                          : editingIso.Status === 'CRTD'
+                      <span className={`w-2 h-2 rounded-full ${editingIso.Status === 'APPR'
+                        ? 'bg-emerald-500'
+                        : editingIso.Status === 'CRTD'
                           ? 'bg-amber-500'
                           : 'bg-[#006398]'
-                      }`} />
+                        }`} />
                       <span>{editingIso.Status === 'CRTD' ? 'CRTD · Created' :
-                             editingIso.Status === 'APPR' ? 'APPR · Approved' :
-                             editingIso.Status || 'CRTD'}</span>
+                        editingIso.Status === 'APPR' ? 'APPR · Approved' :
+                          editingIso.Status || 'CRTD'}</span>
                     </span>
                     <span className="text-slate-300">·</span>
                     <span className="truncate">Permit Link & Scope</span>
@@ -3512,9 +3486,8 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                       <span className="text-[10px] font-mono text-slate-400 font-normal">(description)</span>
                     </label>
                     <div className="flex items-center gap-1.5">
-                      <span className={`text-[11px] font-mono font-semibold ${
-                        editDescription.length > 240 ? 'text-rose-600' : 'text-slate-500'
-                      }`}>
+                      <span className={`text-[11px] font-mono font-semibold ${editDescription.length > 240 ? 'text-rose-600' : 'text-slate-500'
+                        }`}>
                         {editDescription.length}
                       </span>
                       <span className="text-[11px] text-slate-300">/</span>
@@ -3540,9 +3513,8 @@ export const IsolationWorkspace: React.FC<IsolationWorkspaceProps> = ({ module, 
                       <span className="text-rose-500">*</span>
                     </label>
                     <div className="flex items-center gap-1.5">
-                      <span className={`text-[11px] font-mono font-semibold ${
-                        editRemarks.length > 240 ? 'text-rose-600' : 'text-slate-500'
-                      }`}>
+                      <span className={`text-[11px] font-mono font-semibold ${editRemarks.length > 240 ? 'text-rose-600' : 'text-slate-500'
+                        }`}>
                         {editRemarks.length}
                       </span>
                       <span className="text-[11px] text-slate-300">/</span>

@@ -79,6 +79,8 @@ export const ODATA_ACTIONS = {
   COMPLETE_ACCEPTOR_CLOSURE: 'Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.completeAcceptorClosure',
   COMPLETE_AREA_OPERATOR_CLOSURE: 'Approval/com.sap.gateway.srvd_a2x.zptw_services.v0001.completeAreaOperatorClosure',
   COMPLETE_ISSUER_CLOSURE: 'com.sap.gateway.srvd_a2x.zptw_services.v0001.completeIssuerClosure',
+  // Shift Handover Action (SAP RAP OData V4)
+  SIGN_SHIFT_HANDOVER: 'com.sap.gateway.srvd_a2x.zptw_services.v0001.signShiftHandover',
   // Isolation & Normalization Actions
   APPROVE_ISOLATION: 'com.sap.gateway.srvd_a2x.zptw_services.v0001.approveIsolation',
   NORMALIZE_ISOLATION: 'com.sap.gateway.srvd_a2x.zptw_services.v0001.normalizeIsolation',

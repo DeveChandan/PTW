@@ -6,6 +6,94 @@ import { ODataErrorResponse } from '../types/odata.types';
 const ODATA_BASE_URL = import.meta.env.VITE_ODATA_BASE_URL || '/sap/opu/odata4/sap/zptw_mamagement_srv/srvd_a2x/sap/zptw_services/0001/';
 const SAP_CLIENT = getDefaultSapClient();
 
+export interface BatchChangesetRequest {
+  method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  url: string;
+  body?: unknown;
+}
+
+export interface BatchSubResponse<T = any> {
+  status: number;
+  statusText: string;
+  data: T | null;
+}
+
+export function buildODataBatchChangesetBody(
+  requests: BatchChangesetRequest[],
+  batchBoundary: string,
+  changesetBoundary: string
+): string {
+  const CRLF = '\r\n';
+  const lines: string[] = [
+    `--${batchBoundary}`,
+    `Content-Type: multipart/mixed; boundary=${changesetBoundary}`,
+    ''
+  ];
+
+  requests.forEach((req, idx) => {
+    const method = req.method || 'POST';
+    const cleanUrl = req.url.replace(/^\/+/, '');
+    const hasBody = req.body !== undefined && req.body !== null;
+    const jsonBody = hasBody ? JSON.stringify(req.body) : '';
+
+    lines.push(`--${changesetBoundary}`);
+    lines.push('Content-Type: application/http');
+    lines.push('Content-Transfer-Encoding: binary');
+    lines.push(`Content-ID: ${idx + 1}`);
+    lines.push('');
+    lines.push(`${method} ${cleanUrl} HTTP/1.1`);
+    lines.push('Accept: application/json');
+    if (hasBody) {
+      lines.push('Content-Type: application/json');
+    }
+    lines.push('');
+    if (hasBody) {
+      lines.push(jsonBody);
+    }
+  });
+
+  lines.push(`--${changesetBoundary}--`);
+  lines.push(`--${batchBoundary}--`);
+  lines.push('');
+  return lines.join(CRLF);
+}
+
+export function parseODataBatchResponse<T = any>(rawText: string): BatchSubResponse<T>[] {
+  if (!rawText || typeof rawText !== 'string') return [];
+  const results: BatchSubResponse<T>[] = [];
+  const httpPattern = /HTTP\/1\.[01]\s+(\d{3})\s*([^\r\n]*)/g;
+  const matches = [...rawText.matchAll(httpPattern)];
+
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const status = Number.parseInt(m[1], 10);
+    const statusText = (m[2] || '').trim();
+    const startIdx = (m.index ?? 0) + m[0].length;
+    const endIdx = i + 1 < matches.length ? (matches[i + 1].index ?? rawText.length) : rawText.length;
+    const chunk = rawText.slice(startIdx, endIdx);
+
+    // Body starts after the blank line (\r\n\r\n or \n\n) following the sub-response HTTP headers
+    const blankMatch = /\r?\n\r?\n/.exec(chunk);
+    let data: T | null = null;
+    if (blankMatch) {
+      const afterHeaders = chunk.slice(blankMatch.index + blankMatch[0].length);
+      // Trim trailing multipart boundary if present
+      const bodyOnly = afterHeaders.split(/\r?\n--[A-Za-z0-9_.-]+/)[0].trim();
+      if (bodyOnly.startsWith('{') || bodyOnly.startsWith('[')) {
+        try {
+          data = JSON.parse(bodyOnly) as T;
+        } catch {
+          data = null;
+        }
+      }
+    }
+
+    results.push({ status, statusText, data });
+  }
+
+  return results;
+}
+
 class SapODataClient {
   public instance: AxiosInstance;
   private csrfToken: string | null = null;
@@ -290,6 +378,49 @@ class SapODataClient {
       headers['If-Match'] = etag;
     }
     return this.instance.delete<T>(url, { ...config, headers });
+  }
+
+  /**
+   * Executes multiple modifying OData V4 requests inside a single atomic $batch changeset
+   * so SAP RAP processes all items in one save_modified LUW.
+   */
+  public async postBatchChangeset<T = any>(
+    requests: BatchChangesetRequest[],
+    config?: AxiosRequestConfig
+  ): Promise<BatchSubResponse<T>[]> {
+    if (!requests || requests.length === 0) return [];
+    const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const batchBoundary = `batch_${uid}`;
+    const changesetBoundary = `changeset_${uid}`;
+    const payload = buildODataBatchChangesetBody(requests, batchBoundary, changesetBoundary);
+
+    const response = await this.instance.post<string>('$batch', payload, {
+      ...config,
+      responseType: 'text',
+      transformResponse: [(d) => d],
+      headers: {
+        ...config?.headers,
+        'Content-Type': `multipart/mixed; boundary=${batchBoundary}`,
+        Accept: 'multipart/mixed'
+      }
+    });
+
+    const rawBody = typeof response.data === 'string'
+      ? response.data
+      : response.data != null
+        ? JSON.stringify(response.data)
+        : '';
+    const subResponses = parseODataBatchResponse<T>(rawBody);
+    const failed = subResponses.find((r) => r.status >= 400);
+    if (failed) {
+      const sapMsg =
+        (failed.data as any)?.error?.message?.value ||
+        (failed.data as any)?.error?.message ||
+        failed.statusText ||
+        `HTTP ${failed.status}`;
+      throw new Error(`SAP Batch Error (${failed.status}): ${sapMsg}`);
+    }
+    return subResponses;
   }
 }
 

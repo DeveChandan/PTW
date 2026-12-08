@@ -774,12 +774,15 @@ export const permitApproverApi = {
   /**
    * Saves permit-type checklist (_CHK) rows for an existing permit
    * via SAP RAP association POST PermitInfo(Permit_No='<PermitNo>')/_CHK.
+   * Bundles multiple items into a single OData V4 $batch changeset so SAP runs one LUW.
    */
   async savePermitChecklist(
     permitNo: string,
     items: ChkRecord[]
   ): Promise<ChkRecord[]> {
     const cleanPermit = permitNo.trim().replace(/'/g, "''");
+    const url = `${ODATA_ENTITIES.PERMIT_INFO}(Permit_No='${cleanPermit}')/_CHK`;
+    const payloads: Array<{ QuestionnaireId: string; PermitType: string; Answer: string; Remarks: string }> = [];
     const saved: ChkRecord[] = [];
 
     for (const item of items) {
@@ -789,13 +792,25 @@ export const permitApproverApi = {
       const remarks = String(item.Remarks || '').trim().slice(0, 255);
       if (!qId || !pType || !answer) continue;
 
-      await odataClient.post(`${ODATA_ENTITIES.PERMIT_INFO}(Permit_No='${cleanPermit}')/_CHK`, {
+      payloads.push({
         QuestionnaireId: qId,
         PermitType: pType,
         Answer: answer,
         Remarks: remarks
       });
       saved.push({ PermitNo: permitNo.trim(), QuestionnaireId: qId, PermitType: pType, Answer: answer, Remarks: remarks });
+    }
+
+    if (payloads.length === 0) return [];
+
+    if (payloads.length > 1 && typeof odataClient.postBatchChangeset === 'function') {
+      await odataClient.postBatchChangeset(
+        payloads.map((body) => ({ method: 'POST' as const, url, body }))
+      );
+    } else {
+      for (const body of payloads) {
+        await odataClient.post(url, body);
+      }
     }
 
     notifyPermitMutated(permitNo.trim());
@@ -827,6 +842,50 @@ export const permitApproverApi = {
     );
     notifyPermitMutated(permitNo.trim());
     return response.data || { PermitNo: permitNo.trim(), ...payload };
+  },
+
+  /**
+   * Adds multiple worker rows to an existing permit in a single OData V4 $batch changeset
+   * so SAP RAP runs one save_modified LUW (1 crew audit log + 1 PersonsQty update).
+   */
+  async addPermitWorkersBatch(
+    permitNo: string,
+    workers: Array<Omit<WorkerRecord, 'PermitNo'>>
+  ): Promise<WorkerRecord[]> {
+    if (!workers || workers.length === 0) return [];
+    if (workers.length === 1) {
+      const single = await this.addPermitWorker(permitNo, workers[0]);
+      return [single];
+    }
+
+    const cleanPermit = permitNo.trim().replace(/'/g, "''");
+    const url = `${ODATA_ENTITIES.PERMIT_INFO}(Permit_No='${cleanPermit}')/_Worker`;
+    const payloads = workers.map((worker) => ({
+      ItemNo: String(worker.ItemNo || '1').trim().slice(0, 4),
+      WorkerTypeCode: String(worker.WorkerTypeCode || 'EMP').trim().slice(0, 10),
+      WorkerName: String(worker.WorkerName || '').trim().slice(0, 64),
+      PhoneNo: String(worker.PhoneNo || '').trim().slice(0, 20),
+      ContractorId: String(worker.ContractorId || '').trim().slice(0, 20),
+      ContractorName: String(worker.ContractorName || '').trim().slice(0, 64),
+      EmpId: String(worker.EmpId || '').trim().slice(0, 20),
+      Shift: String(worker.Shift || '').trim().slice(0, 10)
+    }));
+
+    if (typeof odataClient.postBatchChangeset === 'function') {
+      const subResponses = await odataClient.postBatchChangeset<WorkerRecord>(
+        payloads.map((body) => ({ method: 'POST' as const, url, body }))
+      );
+      notifyPermitMutated(permitNo.trim());
+      return payloads.map((p, idx) => subResponses[idx]?.data || { PermitNo: permitNo.trim(), ...p });
+    }
+
+    const created: WorkerRecord[] = [];
+    for (const p of payloads) {
+      const res = await odataClient.post<WorkerRecord>(url, p);
+      created.push(res.data || { PermitNo: permitNo.trim(), ...p });
+    }
+    notifyPermitMutated(permitNo.trim());
+    return created;
   },
 
   /**

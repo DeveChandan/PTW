@@ -692,11 +692,10 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
     }, 0);
 
     setSavingWorker(true);
-    const createdList: WorkerRecord[] = [];
     try {
-      for (const worker of toCreate) {
+      const preparedWorkers = toCreate.map((worker) => {
         nextItemNum += 1;
-        const created = await permitApproverApi.addPermitWorker(selectedPermit.Permit_No, {
+        return {
           ItemNo: String(nextItemNum),
           WorkerTypeCode: worker.WorkerTypeCode,
           WorkerName: worker.WorkerName,
@@ -705,9 +704,12 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
           ContractorName: worker.ContractorName || '',
           EmpId: worker.EmpId || '',
           Shift: worker.Shift || selectedPermit.Shift || ''
-        });
-        createdList.push(created);
-      }
+        };
+      });
+      const createdList = await permitApproverApi.addPermitWorkersBatch(
+        selectedPermit.Permit_No,
+        preparedWorkers
+      );
 
       const updatedWorkers = [...existingWorkers, ...createdList];
       setSelectedPermit((prev) =>
@@ -722,18 +724,6 @@ export const PermitAcceptorWorkspace: React.FC<PermitAcceptorWorkspaceProps> = (
       setCrewSlots(buildCrewLedgerSlots([], 'EMP', selectedPermit.Shift || 'G'));
       return true;
     } catch (err) {
-      if (createdList.length > 0) {
-        const updatedWorkers = [...existingWorkers, ...createdList];
-        setSelectedPermit((prev) =>
-          prev
-            ? {
-                ...prev,
-                _Worker: updatedWorkers,
-                PersonsQty: updatedWorkers.length
-              }
-            : prev
-        );
-      }
       toast.error(err instanceof Error ? err.message : 'Failed to save crew workers in SAP', {
         title: 'Save Crew Failed'
       });

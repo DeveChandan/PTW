@@ -170,6 +170,8 @@ test('Validation Integration: Permits created with Day, Evening, and Night prese
       IsolationRequired: 'N',
       _Worker: [{ WorkerName: 'John Doe', Craft: 'FITTER' }],
       _HazardControl: [{ HazardDesc: 'Tripping hazard', ControlDesc: 'Clear pathways' }],
+      _NATW: [{ ItemNo: '1', NatwCode: 'INSP', NatwDesc: 'Inspection', OtherText: '' }],
+      _Equipment: [{ ItemNo: '1', EquipCode: 'HAND_TOOL', EquipDesc: 'Hand tools', OtherText: '' }],
       _Safety: sitePlanRows('COLD', plan)
     };
   };
@@ -461,6 +463,8 @@ test('Isolation Integration: Permit creation accepts linked IsolationNo and reje
     Shift: dayPreset.shiftCode,
     _Worker: [{ WorkerName: 'John Doe', Craft: 'FITTER' }],
     _HazardControl: [{ HazardDesc: 'Tripping hazard', ControlDesc: 'Clear pathways' }],
+    _NATW: [{ ItemNo: '1', NatwCode: 'INSP', NatwDesc: 'Inspection', OtherText: '' }],
+    _Equipment: [{ ItemNo: '1', EquipCode: 'HAND_TOOL', EquipDesc: 'Hand tools', OtherText: '' }],
     _Safety: sitePlanRows('COLD', {
       additionalTypes: [],
       checks: { P01: 'YES', P02: 'YES', P03: 'YES', P04: 'YES' },
@@ -507,6 +511,8 @@ test('Serialization Flags: IsBlank is set to "X" for blank permits and " " for r
     Shift: 'G',
     _Worker: [{ WorkerName: 'John Doe', Craft: 'FITTER' }],
     _HazardControl: [{ HazardDesc: 'Tripping hazard', ControlDesc: 'Clear pathways' }],
+    _NATW: [{ ItemNo: '1', NatwCode: 'INSP', NatwDesc: 'Inspection', OtherText: '' }],
+    _Equipment: [{ ItemNo: '1', EquipCode: 'HAND_TOOL', EquipDesc: 'Hand tools', OtherText: '' }],
     _Safety: sitePlanRows('COLD', {
       additionalTypes: [],
       checks: { P01: 'YES', P02: 'YES', P03: 'YES', P04: 'YES' },
@@ -523,23 +529,29 @@ test('Serialization Flags: IsBlank is set to "X" for blank permits and " " for r
     })
   };
 
+  // Case 0: Blank permit without Arbpl must fail
+  assert.throws(
+    () => preparePermitCreate({ ...baseValidPayload, Aufnr: '', Qmnum: '', Arbpl: '' }, { allowBlankReference: true }),
+    /Work Center \(Arbpl\) is mandatory for blank permits/
+  );
+
   // Case 1: Blank permit created with allowBlankReference: true
   const blank1 = preparePermitCreate(
-    { ...baseValidPayload, Aufnr: '', Qmnum: '' },
+    { ...baseValidPayload, Aufnr: '', Qmnum: '', Arbpl: 'DMEC-CA' },
     { allowBlankReference: true }
   );
   assert.equal(blank1.IsBlank, 'X', 'Blank permit with empty references must serialize IsBlank = "X"');
 
   // Case 2: Blank permit created with Aufnr = "BLANK PERMIT"
   const blank2 = preparePermitCreate(
-    { ...baseValidPayload, Aufnr: 'BLANK PERMIT' },
+    { ...baseValidPayload, Aufnr: 'BLANK PERMIT', Arbpl: 'DMEC-CA' },
     { allowBlankReference: true }
   );
   assert.equal(blank2.IsBlank, 'X', 'Blank permit with "BLANK PERMIT" Aufnr must serialize IsBlank = "X"');
 
   // Case 3: Explicit IsBlank = "X"
   const blank3 = preparePermitCreate(
-    { ...baseValidPayload, Aufnr: '4000123', IsBlank: 'X' }
+    { ...baseValidPayload, Aufnr: '4000123', IsBlank: 'X', Arbpl: 'DMEC-CA' }
   );
   assert.equal(blank3.IsBlank, 'X', 'Explicit IsBlank = "X" must be preserved');
 
@@ -568,6 +580,8 @@ test('Serialization Flags: IsTemplate is set to "X" when flagged as template and
     Shift: 'G',
     _Worker: [{ WorkerName: 'John Doe', Craft: 'FITTER' }],
     _HazardControl: [{ HazardDesc: 'Tripping hazard', ControlDesc: 'Clear pathways' }],
+    _NATW: [{ ItemNo: '1', NatwCode: 'INSP', NatwDesc: 'Inspection', OtherText: '' }],
+    _Equipment: [{ ItemNo: '1', EquipCode: 'HAND_TOOL', EquipDesc: 'Hand tools', OtherText: '' }],
     _Safety: sitePlanRows('COLD', {
       additionalTypes: [],
       checks: { P01: 'YES', P02: 'YES', P03: 'YES', P04: 'YES' },

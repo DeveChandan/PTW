@@ -50,6 +50,7 @@ export type ModuleId =
   | 'isolation' 
   | 'report'
   | 'permit-closure'
+  | 'shift-handover'
   | 'safety-map'
   | 'admin';
 
@@ -126,6 +127,14 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
     icon: 'task_alt',
     requiredRoles: ['ZPTW_ACCEPTOR', 'PTW_ACCEPTOR', 'PTW_ACCP', 'ZPTW_AREA_OWNER', 'PTW_AREA_OWNER', 'PTW_AREA_OPP', 'PTW_AOPR', 'ZPTW_APPROVER', 'PTW_APPROVER', 'PTW_APPR1', 'PTW_APPR2', 'PTW_APPR3', 'ZPTW_ISSU', 'PTW_ISSU', 'ZPTW_ISSUER', 'PTW_ISSUER', 'ZPTW_HOLDER', 'PTW_HOLDER', 'PTW_HOLD', 'ZPTW_ADMIN', 'PTW_ADMIN'],
     badge: 'Closure'
+  },
+  {
+    id: 'shift-handover',
+    title: 'Shift Handover',
+    subtitle: 'Active (ACTV) Permit Shift Handover Sign-Off for Issuer & Area Operator',
+    icon: 'sync',
+    requiredRoles: ['ZPTW_ISSU', 'PTW_ISSU', 'ZPTW_ISSUER', 'PTW_ISSUER', 'ZPTW_AREA_OWNER', 'PTW_AREA_OWNER', 'PTW_AREA_OPP', 'PTW_AOPR', 'ZPTW_ADMIN', 'PTW_ADMIN'],
+    badge: 'Handover'
   },
   {
     id: 'gas-tester',

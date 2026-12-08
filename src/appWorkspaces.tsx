@@ -16,6 +16,7 @@ const loaders = {
   approver: () => import('./features/approvals/PermitApproverWorkspace'),
   acceptor: () => import('./features/approvals/PermitAcceptorWorkspace'),
   areaOperator: () => import('./features/approvals/PermitAreaOperatorWorkspace'),
+  shiftHandover: () => import('./features/approvals/ShiftHandoverWorkspace'),
   report: () => import('./features/dashboard/ReportModule'),
   safetyMap: () => import('./features/map/SafetyMapWorkspace'),
   closure: () => import('./features/closure/PermitClosureWorkspace'),
@@ -30,6 +31,7 @@ export const GasTesterWorkspace = lazy(() => loaders.gasTester().then(m => ({ de
 export const PermitApproverWorkspace = lazy(() => loaders.approver().then(m => ({ default: m.PermitApproverWorkspace })));
 export const PermitAcceptorWorkspace = lazy(() => loaders.acceptor().then(m => ({ default: m.PermitAcceptorWorkspace })));
 export const PermitAreaOperatorWorkspace = lazy(() => loaders.areaOperator().then(m => ({ default: m.PermitAreaOperatorWorkspace })));
+export const ShiftHandoverWorkspace = lazy(() => loaders.shiftHandover().then(m => ({ default: m.ShiftHandoverWorkspace })));
 export const ReportModule = lazy(() => loaders.report().then(m => ({ default: m.ReportModule })));
 export const SafetyMapWorkspace = lazy(() => loaders.safetyMap().then(m => ({ default: m.SafetyMapWorkspace })));
 export const PermitClosureWorkspace = lazy(() => loaders.closure().then(m => ({ default: m.PermitClosureWorkspace })));
@@ -45,6 +47,7 @@ const MODULE_LOADER: Partial<Record<ModuleId, keyof typeof loaders>> = {
   'permit-approver': 'approver',
   'permit-issuer': 'acceptor',
   'permit-area-owner': 'areaOperator',
+  'shift-handover': 'shiftHandover',
   'gas-tester': 'gasTester',
   report: 'report',
   'safety-map': 'safetyMap',

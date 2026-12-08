@@ -244,43 +244,30 @@ function row(code: string, label: string, remarks = '', response: SafetyRecord['
   return { PermitNo: '', ItemNo: '', Category: 'PTW', ItemCode: code, Response: response, ValueText: label,
     ValueNum: 0, Unit: '', ReferenceNo: '', ResponsibleUser: '', VerifiedBy: '', VerifiedAt: null, Remarks: remarks };
 }
+const DUPLICATE_HEADER_SAFETY_CODES = new Set([
+  'FWNM',
+  'FWCT',
+  'SBNM',
+  'SBCT',
+  'FWAT',
+  'STBY',
+]);
+
 export function sitePlanRows(primary: string, plan: SitePlan): SafetyRecord[] {
   const types = selectedTypes(primary, plan);
   const rows = [row('DOCV', 'Procedure and source form', `${PROCEDURE.id} Rev-${PROCEDURE.revision} ${PROCEDURE.date}; ${PROCEDURE.form}`)];
-  types.forEach(type => rows.push(row('TYPE', 'Applicable work category', type)));
-  plan.nature.forEach(value => {
-    const detail = value === 'Other' && (plan.fields.OTHER_NATURE || '').trim() ? `Other: ${plan.fields.OTHER_NATURE.trim()}` : value;
-    rows.push(row('NATR', 'Nature of work', detail));
-  });
-  plan.tools.forEach(value => {
-    const detail = value === 'Other' && (plan.fields.OTHER_TOOLS || '').trim() ? `Other: ${plan.fields.OTHER_TOOLS.trim()}` : value;
-    rows.push(row('TOOL', 'Tools and equipment', detail));
-  });
-  fieldsFor(types).forEach(field => {
-    let value = (plan.fields[field.code] || '').trim();
-    if (field.code === 'FWNM' && !value && plan.fields.FWAT) value = plan.fields.FWAT.trim();
-    if (field.code === 'SBNM' && !value && plan.fields.STBY) value = plan.fields.STBY.trim();
-    const record = row(field.code, field.label, value);
-    if ('reference' in field) record.ReferenceNo = value;
-    rows.push(record);
-  });
 
-  // Ensure legacy FWAT and STBY rows exist in _Safety for Annexure-V printout compatibility when applicable
-  const hasHot = types.some(t => t === 'HOT');
-  const hasConf = types.some(t => t === 'CONF' || t === 'CSE');
-
-  const fwName = (plan.fields.FWNM || plan.fields.FWAT || '').trim();
-  const fwContact = (plan.fields.FWCT || '').trim();
-  if (hasHot && fwName && !rows.some(r => r.ItemCode === 'FWAT')) {
-    const fwatVal = fwContact && fwContact !== '0' ? `${fwName} (${fwContact})` : fwName;
-    rows.push(row('FWAT', 'Fire watch name and contact', fwatVal));
-  }
-  const sbName = (plan.fields.SBNM || plan.fields.STBY || '').trim();
-  const sbContact = (plan.fields.SBCT || '').trim();
-  if (hasConf && sbName && !rows.some(r => r.ItemCode === 'STBY')) {
-    const stbyVal = sbContact && sbContact !== '0' ? `${sbName} (${sbContact})` : sbName;
-    rows.push(row('STBY', 'Standby person name and contact', stbyVal));
-  }
+  // TYPE, NATR, TOOL are stored in _WorkType, _NATW, and _Equipment respectively.
+  // Section D fields (JSA1, JSA2, SHFT, ISSR, ACCP, OPER, AP01-03, DIST) are not sent to _Safety.
+  // FWNM, FWCT, SBNM, SBCT (and legacy FWAT, STBY) are stored on PermitInfo header fields.
+  fieldsFor(types)
+    .filter(field => !isSectionDField(field.code) && !DUPLICATE_HEADER_SAFETY_CODES.has(field.code))
+    .forEach(field => {
+      const value = (plan.fields[field.code] || '').trim();
+      const record = row(field.code, field.label, value);
+      if ('reference' in field) record.ReferenceNo = value;
+      rows.push(record);
+    });
 
   preparationsFor(types).forEach(item => {
     const check = plan.checks[item.code];
@@ -391,7 +378,13 @@ export function validateSitePermit(payload: PermitDeepInsertPayload): void {
   // Preserve the legacy request contract. The site form always sends DOCV.
   if (!rows.some(record => record.ItemCode === 'DOCV')) return;
   const value = (code: string) => rows.find(record => record.ItemCode === code)?.Remarks?.trim() || '';
-  const types = [...new Set([payload.PermitType, ...rows.filter(record => record.ItemCode === 'TYPE').map(record => record.Remarks)])];
+  const types = [
+    ...new Set([
+      payload.PermitType,
+      ...rows.filter(record => record.ItemCode === 'TYPE').map(record => record.Remarks),
+      ...(payload._WorkType || []).map(w => w.WorkType).filter(Boolean),
+    ].filter(Boolean))
+  ];
   if (types.some(type => !isSupportedCategory(type))) throw new Error('Select supported work categories.');
 
   // Validate required plan fields with fallbacks
@@ -441,8 +434,13 @@ export function validateSitePermit(payload: PermitDeepInsertPayload): void {
     if (!rig) throw new Error('Rigging plan and approval reference (RiggingPlanRescuePlan) is mandatory for Rigging operations.');
   }
 
-  if (!rows.some(record => record.ItemCode === 'NATR') || !rows.some(record => record.ItemCode === 'TOOL')) throw new Error('Select the nature of work and tools / equipment.');
-  if (rows.some(record => ['NATR', 'TOOL'].includes(record.ItemCode) && record.Remarks === 'Other') && !value('NOTE')) {
+  const hasNatw = (payload._NATW && payload._NATW.length > 0) || rows.some(record => record.ItemCode === 'NATR');
+  const hasEquip = (payload._Equipment && payload._Equipment.length > 0) || rows.some(record => record.ItemCode === 'TOOL');
+  if (!hasNatw || !hasEquip) throw new Error('Select the nature of work and tools / equipment.');
+  const missingLegacyOther = rows.some(record => ['NATR', 'TOOL'].includes(record.ItemCode) && record.Remarks === 'Other') && !value('NOTE');
+  const missingNatwOther = (payload._NATW || []).some(n => (n.NatwCode === 'OTHER' || n.NatwDesc === 'Other') && !n.OtherText?.trim());
+  const missingEquipOther = (payload._Equipment || []).some(e => (e.EquipCode === 'OTHER' || e.EquipDesc === 'Other') && !e.OtherText?.trim());
+  if (missingLegacyOther || missingNatwOther || missingEquipOther) {
     throw new Error('Describe the other nature of work or tools in preparation notes.');
   }
   if (value('ISSR') && value('ACCP') && value('ISSR').toUpperCase() === value('ACCP').toUpperCase()) {
