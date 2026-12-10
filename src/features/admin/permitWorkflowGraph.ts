@@ -1,6 +1,6 @@
 import type { AuditLogRecord, PermitDeepInsertResponse } from '../../core/types/ptw.types';
 import { getActiveCycleApprovals, getNextApprovalStep } from '../../core/api/modules/permitApprover.api';
-import { getRequiredApproversForPermit, getTimeBand } from '../../core/ptw/approvalMatrix';
+import { getRequiredApproversForPermit, getPermitMaxRiskScore, getTimeBand } from '../../core/ptw/approvalMatrix';
 import { resolveLinkedIsolations } from '../../core/ptw/prerequisites';
 import {
   formatPermitStatusLabel,
@@ -210,8 +210,9 @@ export function buildPermitWorkflowSummary(
 
   // 4. Multi-Tier Approvals
   const timeBand = getTimeBand(permit.ValidFromT || new Date());
-  const policy = getRequiredApproversForPermit(permit.PermitType || 'COLD', timeBand.id);
-  const nextStep = getNextApprovalStep(approvals, status, permit.PermitType, timeBand.id);
+  const maxRiskScore = getPermitMaxRiskScore(permit);
+  const policy = getRequiredApproversForPermit(permit.PermitType || 'COLD', timeBand.id, maxRiskScore);
+  const nextStep = getNextApprovalStep(approvals, status, permit.PermitType, timeBand.id, maxRiskScore);
   const pastApproval = [
     'APPR',
     'ACCP',

@@ -5,7 +5,7 @@ import type { PermitDeepInsertResponse, PermitInfoRecord } from '../../core/type
 import { resolveLinkedIsolations } from '../../core/ptw/prerequisites';
 import { sitePermitApi, type PlantPermitSummary } from '../../core/api/modules/sitePermit.api';
 import { permitApproverApi, getNextApprovalStep, getActiveCycleApprovals } from '../../core/api/modules/permitApprover.api';
-import { getRequiredApproversForPermit, getTimeBand } from '../../core/ptw/approvalMatrix';
+import { getRequiredApproversForPermit, getPermitMaxRiskScore, getTimeBand } from '../../core/ptw/approvalMatrix';
 import { PERMIT_CATEGORIES, PROCEDURE } from '../../core/ptw/siteProcedure';
 import { buildPlantOptions, getDefaultPlantFilter } from '../../core/ptw/plants';
 import { PrerequisitePanel } from './PrerequisitePanel';
@@ -446,7 +446,13 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
         // proceed with local approvals
       }
       const permitTimeBand = getTimeBand(selectedPermit.ValidFromT || new Date());
-      const step = getNextApprovalStep(approvals, selectedPermit.Status, selectedPermit.PermitType, permitTimeBand.id);
+      const step = getNextApprovalStep(
+        approvals,
+        selectedPermit.Status,
+        selectedPermit.PermitType,
+        permitTimeBand.id,
+        getPermitMaxRiskScore(selectedPermit)
+      );
       if (step.isFullyApproved) {
         toast.info(`All required approvals for permit ${selectedPermit.Permit_No} are complete.`, {
           title: 'Approvals Complete'
@@ -481,7 +487,13 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
     try {
       // Re-calculate unique incremented SeqNo and role to avoid duplicate key collision in SAP
       const permitTimeBand = getTimeBand(selectedPermit.ValidFromT || new Date());
-      const step = getNextApprovalStep(selectedPermit._Approval, selectedPermit.Status, selectedPermit.PermitType, permitTimeBand.id);
+      const step = getNextApprovalStep(
+        selectedPermit._Approval,
+        selectedPermit.Status,
+        selectedPermit.PermitType,
+        permitTimeBand.id,
+        getPermitMaxRiskScore(selectedPermit)
+      );
       const effectiveSeqNo = step.seqNo;
       const effectiveRoleId = step.roleId;
       const effectiveStage = step.stage;
@@ -4962,7 +4974,11 @@ export const PermitDisplayWorkspace: React.FC<PermitDisplayWorkspaceProps> = ({
                   }
 
                   const permitTimeBand = getTimeBand(selectedPermit.ValidFromT || new Date());
-                  const policy = getRequiredApproversForPermit(selectedPermit.PermitType, permitTimeBand.id);
+                  const policy = getRequiredApproversForPermit(
+                    selectedPermit.PermitType,
+                    permitTimeBand.id,
+                    getPermitMaxRiskScore(selectedPermit)
+                  );
                   const reqRoles = policy.requiredRoles;
 
                   // 2. Approver I (PTW_APPR1):

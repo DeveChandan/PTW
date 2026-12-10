@@ -3,6 +3,8 @@ import { permitApproverApi } from './permitApprover.api';
 import { auditLogApi } from './auditLog.api';
 import { registerPermitCacheInvalidator } from './permitCacheInvalidator';
 import odataClient from '../odataClient';
+import { offlineDb } from '../../offline/offlineDb';
+import { isNetworkUnreachableError } from '../../offline/offlineNetwork';
 import { buildODataQuery, ODATA_ENTITIES, ODATA_ACTIONS, ODATA_NAV_PROPERTIES } from '../odataEndpoints';
 import { toSapPermitType, validatePermitExtension } from '../../ptw/siteProcedure';
 import type {
@@ -611,7 +613,17 @@ export const sitePermitApi = {
 
     const query = buildODataQuery({ $expand: ['_Worker', '_PPE', '_Safety', '_HazardControl', '_Isolation($expand=_Item)', '_Approval', '_ShiftRenewal', '_Attachment', '_WorkType', '_CHK', '_Equipment', '_NATW'] });
     const key = encodeURIComponent(literal(cleanNo)).replace(/'/g, '%27');
-    const response = await odataClient.get<PermitDeepInsertResponse>(`${ODATA_ENTITIES.PERMIT_INFO}('${key}')${query}`, { signal });
+    let response;
+    try {
+      response = await odataClient.get<PermitDeepInsertResponse>(`${ODATA_ENTITIES.PERMIT_INFO}('${key}')${query}`, { signal });
+    } catch (err) {
+      if (isNetworkUnreachableError(err)) {
+        const templates = await offlineDb.getTemplatesSnapshot();
+        const match = templates.find((t) => t.permitNo === cleanNo && t.detail);
+        if (match?.detail) return match.detail;
+      }
+      throw err;
+    }
     if (!response.data?.Permit_No) throw new Error('SAP did not return the requested permit.');
     const canonicalNo = response.data.Permit_No || cleanNo;
 
@@ -654,6 +666,12 @@ export const sitePermitApi = {
    *    (safeguard for SAP CDS / SEGW services where IsTemplate is not declared as a filterable property).
    */
   async getTemplatePermits(plant?: string, signal?: AbortSignal): Promise<PermitInfoRecord[]> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const snap = await offlineDb.getTemplatesSnapshot();
+      const offlineRows = snap.map((t) => t.summary || t.detail).filter(Boolean) as PermitInfoRecord[];
+      if (offlineRows.length > 0) return offlineRows;
+    }
+
     try {
       const result = await this.list({
         plant: plant || '',
@@ -666,6 +684,12 @@ export const sitePermitApi = {
       if (Array.isArray(result) && result.length > 0) return result;
     } catch (err) {
       console.warn('Failed to fetch template permits with expand, retrying without expand:', err);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const snap = await offlineDb.getTemplatesSnapshot();
+      const offlineRows = snap.map((t) => t.summary || t.detail).filter(Boolean) as PermitInfoRecord[];
+      if (offlineRows.length > 0) return offlineRows;
     }
 
     try {
@@ -702,6 +726,11 @@ export const sitePermitApi = {
       }
     } catch (fallbackErr) {
       console.warn('Failed to scan recent permits for templates:', fallbackErr);
+      if (isNetworkUnreachableError(fallbackErr)) {
+        const snap = await offlineDb.getTemplatesSnapshot();
+        const offlineRows = snap.map((t) => t.summary || t.detail).filter(Boolean) as PermitInfoRecord[];
+        if (offlineRows.length > 0) return offlineRows;
+      }
     }
 
     return [];

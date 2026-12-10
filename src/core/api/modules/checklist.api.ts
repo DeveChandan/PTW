@@ -1,4 +1,6 @@
 import { odataClient } from '../odataClient';
+import { offlineDb } from '../../offline/offlineDb';
+import { isNetworkUnreachableError } from '../../offline/offlineNetwork';
 import { ODATA_ENTITIES } from '../odataEndpoints';
 import { SapChecklistItem, SapChecklistResponse } from '../../types/checklist.types';
 import { toSapPermitType } from '../../ptw/siteProcedure';
@@ -392,6 +394,15 @@ class ChecklistApi {
       return cached.data;
     }
 
+    // When offline, immediately read Start-of-Day IndexedDB snapshot ignoring sessionStorage TTL
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineItems = await offlineDb.getChecklist(sapCode);
+      if (offlineItems) {
+        this.cache.set(sapCode, { timestamp: now, data: offlineItems });
+        return offlineItems;
+      }
+    }
+
     // Try reading from sessionStorage to prevent re-querying across multiple permits in the same session
     if (!options?.forceRefresh) {
       try {
@@ -423,6 +434,7 @@ class ChecklistApi {
 
       if (response.data && Array.isArray(response.data.value) && response.data.value.length > 0) {
         this.cache.set(sapCode, { timestamp: now, data: response.data.value });
+        void offlineDb.saveChecklist(sapCode, response.data.value, now).catch(() => undefined);
         try {
           if (typeof window !== 'undefined' && window.sessionStorage) {
             window.sessionStorage.setItem(`ptw_checklist_${sapCode}`, JSON.stringify({ timestamp: now, data: response.data.value }));
@@ -443,6 +455,13 @@ class ChecklistApi {
       }
       return [];
     } catch (error) {
+      if (isNetworkUnreachableError(error)) {
+        const offlineItems = await offlineDb.getChecklist(sapCode);
+        if (offlineItems) {
+          this.cache.set(sapCode, { timestamp: now, data: offlineItems });
+          return offlineItems;
+        }
+      }
       // In offline / dev / unauthenticated proxy environments, use fallback if available
       if (import.meta.env.DEV && FALLBACK_CHECKLISTS[sapCode]) {
         const fallback = FALLBACK_CHECKLISTS[sapCode];

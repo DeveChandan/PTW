@@ -1,7 +1,15 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import type { HazardControlRecord } from '../../core/types/ptw.types';
+import { getMaxHazardRiskScore, HIGH_RISK_APPROVAL_THRESHOLD } from '../../core/ptw/approvalMatrix';
 import { toast } from '../../shared/context/ToastContext';
 import { JhaTemplatesModal } from './JhaTemplatesModal';
+import { JsaF4ValueHelpModal } from './JsaF4ValueHelpModal';
+import { jsaApi, type JsaStepRow } from '../../core/api/modules/jsa.api';
+import {
+  isJsaHazardRow,
+  jsaRowToHazardControl,
+  hazardControlToJsaRow
+} from '../../core/ptw/jsaHazardMapper';
 
 export type RiskMatrixBand = 'GREEN' | 'CYAN' | 'YELLOW' | 'RED';
 
@@ -393,6 +401,8 @@ export interface RiskMatrix5x5SectionProps {
   onMatrixCellClick?: (consequence: number, likelihood: number) => void;
   userPersonResp?: string;
   permitNo?: string;
+  plant?: string;
+  location?: string;
   permitType?: string;
   additionalTypes?: string[];
   jobDesc?: string;
@@ -417,6 +427,8 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
   onMatrixCellClick,
   userPersonResp = '',
   permitNo = '',
+  plant = '',
+  location = '',
   permitType = 'COLD',
   additionalTypes = [],
   jobDesc = '',
@@ -424,9 +436,43 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
   const [activeDimensionFilter, setActiveDimensionFilter] = useState<'ALL' | 'PEOPLE' | 'ASSET' | 'ENVIRONMENT' | 'REPUTATION'>('ALL');
   const [hoveredCell, setHoveredCell] = useState<{ c: number; l: number } | null>(null);
   const [showJhaModal, setShowJhaModal] = useState<boolean>(false);
+  const [showJsaF4Modal, setShowJsaF4Modal] = useState<boolean>(false);
+  const [jsaTemplateCount, setJsaTemplateCount] = useState<number | null>(null);
 
-  // Active evaluated hazard
-  const activeHazard = hazards[selectedHazardIdx] || hazards[0];
+  useEffect(() => {
+    let active = true;
+    void jsaApi
+      .fetchJsaMaster({ plant })
+      .then((groups) => {
+        if (active) setJsaTemplateCount(groups.length);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [plant]);
+
+  const jsaEntries = useMemo(
+    () =>
+      hazards
+        .map((hazard, originalIdx) => ({ hazard, originalIdx, row: hazardControlToJsaRow(hazard, originalIdx) }))
+        .filter(({ hazard }) => isJsaHazardRow(hazard)),
+    [hazards]
+  );
+
+  // Active evaluated hazard (only non-JSA 5x5 risk matrix hazards)
+  const nonJsaEntries = useMemo(
+    () =>
+      hazards
+        .map((hazard, originalIdx) => ({ hazard, originalIdx }))
+        .filter(({ hazard }) => !isJsaHazardRow(hazard)),
+    [hazards]
+  );
+
+  const activeHazard =
+    hazards[selectedHazardIdx] && !isJsaHazardRow(hazards[selectedHazardIdx])
+      ? hazards[selectedHazardIdx]
+      : nonJsaEntries[0]?.hazard;
 
   // Synchronize matrix selection dynamically to the currently selected hazard's filled-up assessment
   React.useEffect(() => {
@@ -466,30 +512,42 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
     setSelectedMatrixCell({ c: severity, l: likelihood });
     const cellDef = getRiskMatrixCell(severity, likelihood);
 
-    // Update selected hazard's risk level
+    // Update selected non-JSA hazard's risk level + remarks, and sync JSA rows' RiskLevel (without touching JSA RiskDetails/Remarks)
+    const targetHazard = hazards[selectedHazardIdx];
+    const hasNonJsaTarget = Boolean(targetHazard && !isJsaHazardRow(targetHazard));
     setHazards(prev =>
-      prev.map((h, i) =>
-        i === selectedHazardIdx
-          ? {
-              ...h,
-              RiskLevel: cellDef.sapRiskLevel,
-              Remarks: `[5x5 S=${severity}, L=${likelihood}, Score=${cellDef.score}: ${cellDef.riskLabel.toUpperCase()}] ${
-                h.Remarks && !h.Remarks.startsWith('[5x5') ? h.Remarks : 'MANDATORY CONTROL VERIFICATION'
-              }`.substring(0, 255)
-            }
-          : h
-      )
+      prev.map((h, i) => {
+        if (isJsaHazardRow(h)) {
+          return { ...h, RiskLevel: cellDef.sapRiskLevel };
+        }
+        if (i === selectedHazardIdx) {
+          return {
+            ...h,
+            RiskLevel: cellDef.sapRiskLevel,
+            Remarks: `[5x5 S=${severity}, L=${likelihood}, Score=${cellDef.score}: ${cellDef.riskLabel.toUpperCase()}] ${
+              h.Remarks && !h.Remarks.startsWith('[5x5') ? h.Remarks : 'MANDATORY CONTROL VERIFICATION'
+            }`.substring(0, 255)
+          };
+        }
+        return h;
+      })
     );
 
     if (onMatrixCellClick) {
       onMatrixCellClick(severity, likelihood);
     }
 
-    const hazardTitle = activeHazard ? activeHazard.HazardDesc : `Hazard #${selectedHazardIdx + 1}`;
-    toast.success(
-      `Matrix Score: ${cellDef.score} (${cellDef.riskLabel}) assigned to "${hazardTitle}"`,
-      { title: '5x5 Risk Assessment Updated' }
-    );
+    if (hasNonJsaTarget) {
+      toast.success(
+        `Matrix Score: ${cellDef.score} (${cellDef.riskLabel}) assigned to "${targetHazard.HazardDesc}"`,
+        { title: '5x5 Risk Assessment Updated' }
+      );
+    } else {
+      toast.info(
+        `Selected 5x5 Risk Score ${cellDef.score} (${cellDef.riskLabel}) for new hazard controls.`,
+        { title: '5x5 Matrix Score Selected' }
+      );
+    }
   };
 
   // Quick hazard templates presets
@@ -582,6 +640,137 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
     );
   };
 
+  const handleApplyJsaTemplateSteps = (
+    steps: JsaStepRow[],
+    templateName: string,
+    mode: 'replace' | 'append'
+  ) => {
+    setHazards((prev) => {
+      const nonJsa = prev.filter((h) => !isJsaHazardRow(h));
+      const existingJsa = mode === 'append' ? prev.filter((h) => isJsaHazardRow(h)) : [];
+      const baseIndex = nonJsa.length + existingJsa.length;
+      const mapped = steps.map((step, i) => ({
+        ...jsaRowToHazardControl(step, baseIndex + i, {
+          templateName,
+          riskScore: activeCellDef.sapRiskLevel,
+          plant: step.plant || plant,
+          location: step.location || location
+        }),
+        PermitNo: permitNo || ''
+      }));
+      return [...nonJsa, ...existingJsa, ...mapped];
+    });
+  };
+
+  const handleImportSingleJsaStep = (step: JsaStepRow, templateName: string) => {
+    setHazards((prev) => [
+      ...prev,
+      {
+        ...jsaRowToHazardControl(step, prev.length, {
+          templateName,
+          riskScore: activeCellDef.sapRiskLevel,
+          plant: step.plant || plant,
+          location: step.location || location
+        }),
+        PermitNo: permitNo || ''
+      }
+    ]);
+  };
+
+  const handleAddBlankJsaRow = () => {
+    setHazards((prev) => [
+      ...prev,
+      {
+        ...jsaRowToHazardControl(
+          {
+            stepSeq: String(jsaEntries.length + 1),
+            basicStep: '',
+            potentialHazard: '',
+            riskDetails: '',
+            safeguardCtrl: '',
+            responsibility: 'PROCESS'
+          },
+          prev.length,
+          { riskScore: activeCellDef.sapRiskLevel, plant, location }
+        ),
+        PermitNo: permitNo || ''
+      }
+    ]);
+  };
+
+  const handleUpdateJsaField = (
+    originalIdx: number,
+    field: keyof Omit<JsaStepRow, 'stepSeq' | 'templateName'>,
+    value: string
+  ) => {
+    setHazards((prev) =>
+      prev.map((h, i) => {
+        if (i !== originalIdx) return h;
+        const decoded = hazardControlToJsaRow(h, i);
+        const updated: JsaStepRow = { ...decoded, [field]: value };
+        return {
+          ...jsaRowToHazardControl(updated, i, {
+            riskScore: h.RiskLevel || activeCellDef.sapRiskLevel,
+            templateName: decoded.templateName,
+            plant: decoded.plant || h.Plant || plant,
+            location: decoded.location || h.Location || location
+          }),
+          PermitNo: h.PermitNo || permitNo || '',
+          ItemNo: h.ItemNo || String(i + 1)
+        };
+      })
+    );
+  };
+
+  const handleDeleteJsaRow = (originalIdx: number) => {
+    setHazards((prev) => prev.filter((_, i) => i !== originalIdx));
+    if (selectedHazardIdx >= originalIdx && selectedHazardIdx > 0) {
+      setSelectedHazardIdx(selectedHazardIdx - 1);
+    }
+  };
+
+  const handleMoveJsaRow = (jsaIdx: number, direction: -1 | 1) => {
+    const targetJsaIdx = jsaIdx + direction;
+    if (targetJsaIdx < 0 || targetJsaIdx >= jsaEntries.length) return;
+    const fromOriginal = jsaEntries[jsaIdx].originalIdx;
+    const toOriginal = jsaEntries[targetJsaIdx].originalIdx;
+    setHazards((prev) => {
+      const next = [...prev];
+      const temp = next[fromOriginal];
+      next[fromOriginal] = next[toOriginal];
+      next[toOriginal] = temp;
+      return next;
+    });
+  };
+
+  const handleInsertJsaStepBelow = (originalIdx: number) => {
+    setHazards((prev) => {
+      const blank = {
+        ...jsaRowToHazardControl(
+          {
+            stepSeq: String(jsaEntries.length + 1),
+            basicStep: '',
+            potentialHazard: '',
+            riskDetails: '',
+            safeguardCtrl: '',
+            responsibility: 'PROCESS'
+          },
+          prev.length,
+          { riskScore: '4' }
+        ),
+        PermitNo: permitNo || ''
+      };
+      const next = [...prev];
+      next.splice(originalIdx + 1, 0, blank);
+      return next;
+    });
+  };
+
+  const handleClearAllJsa = () => {
+    setHazards((prev) => prev.filter((h) => !isJsaHazardRow(h)));
+    toast.info('Cleared all JSA steps from this permit.', { title: 'JSA Cleared' });
+  };
+
   return (
     <div className="space-y-6">
       {/* SECTION TOP: Active Hazard Focus & Matrix Assessment Score Banner */}
@@ -636,6 +825,32 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
                 {userPersonResp && <span className="ml-2 text-slate-400">· Evaluator: {userPersonResp}</span>}
               </p>
             )}
+            {(() => {
+              const isPureColdWork =
+                (permitType || '').trim().toUpperCase() === 'COLD' &&
+                (!additionalTypes || additionalTypes.length === 0);
+              const effectiveScore = Math.max(getMaxHazardRiskScore(hazards), displayCellDef.score);
+              if (isPureColdWork) {
+                if (effectiveScore < 4) return null;
+                return (
+                  <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-100/90 px-2.5 py-1 text-[11px] font-bold text-amber-900">
+                    <span className="material-symbols-outlined text-[14px] text-amber-700">warning</span>
+                    <span>
+                      Cold Work Risk Score 4–25: Mandatory 2nd Level Approval (Approver I &amp; Approver II required).
+                    </span>
+                  </div>
+                );
+              }
+              if (effectiveScore <= HIGH_RISK_APPROVAL_THRESHOLD) return null;
+              return (
+                <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-100/90 px-2.5 py-1 text-[11px] font-bold text-red-900">
+                  <span className="material-symbols-outlined text-[14px] text-red-700">warning</span>
+                  <span>
+                    Risk Score &gt; {HIGH_RISK_APPROVAL_THRESHOLD}: Escalates to Dy Unit Head / Safety HOD / Plant HOD (3rd Level Approval PTW_APPR3 required).
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Right: Active Matrix Assessment Pill with Dynamic Score & Formula */}
@@ -686,13 +901,15 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
             <button
               id="btn-view-jha-templates"
               type="button"
-              onClick={() => setShowJhaModal(true)}
+              onClick={() => setShowJsaF4Modal(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shadow-xs transition-all cursor-pointer border border-teal-600 hover:shadow-sm active:scale-95 shrink-0"
-              title="Explore GFL Corporate Standard Job Hazard Analysis (JHA / JSA) Templates (Format: HSE/SAF/F/05)"
+              title="Open SAP /JSA Master Presets F4 Value Help (Format: HSE/SAF/F/05)"
             >
               <span className="material-symbols-outlined text-[18px]">security</span>
-              <span>View JHA Templates</span>
-              <span className="px-1.5 py-0.2 rounded-full bg-teal-900/60 text-[10px] font-mono font-bold">11</span>
+              <span>JSA Templates (F4)</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-teal-900/60 text-[10px] font-mono font-bold">
+                {jsaTemplateCount !== null ? jsaTemplateCount : 'F4'}
+              </span>
             </button>
           </div>
         </div>
@@ -1141,12 +1358,187 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
         </div>
       </div>
 
+      {/* EDITABLE PERMIT JOB SAFETY ANALYSIS (JSA) TABLE — Format HSE/SAF/F/05 */}
+      <div className="p-4 sm:p-5 rounded-2xl border border-teal-200 bg-white shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="font-bold text-sm text-slate-900">
+                Job Safety Analysis (JSA) Steps ({jsaEntries.length})
+              </h4>
+              <span className="px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-teal-800 font-mono text-[10px] font-bold">
+                HSE/SAF/F/05
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Load a preset using <strong>F4 Help</strong>, then edit text, add new steps, or delete rows before saving &amp; printing.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowJsaF4Modal(true)}
+              className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 text-xs font-bold flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[15px]">search</span>
+              <span>Select JSA Preset (F4)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAddBlankJsaRow}
+              className="px-3 py-1.5 rounded-xl bg-[#006398] hover:bg-[#004f7a] text-white text-xs font-bold flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[15px]">add_circle</span>
+              <span>Add JSA Step</span>
+            </button>
+            {jsaEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearAllJsa}
+                className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center gap-1"
+                title="Remove all JSA steps"
+              >
+                <span className="material-symbols-outlined text-[15px]">delete</span>
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <datalist id="jsa-responsibility-options">
+          <option value="PROCESS" />
+          <option value="PERMIT ISSUER" />
+          <option value="PERMIT ACCEPTER" />
+          <option value="AREA OPERATOR" />
+          <option value="CONTRACTOR SUPERVISOR" />
+          <option value="PERMIT APPROVER" />
+          <option value="PROCESS / PERMIT ACCEPTER" />
+        </datalist>
+
+        {jsaEntries.length === 0 ? (
+          <div className="p-6 text-center rounded-xl border border-dashed border-teal-200 bg-teal-50/30 text-xs text-slate-600">
+            No JSA steps added yet. Click <strong>Select JSA Preset (F4)</strong> to pick from SAP /JSA templates or click <strong>Add JSA Step</strong> to enter custom steps.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse border border-slate-300 text-xs">
+              <thead>
+                <tr className="bg-sky-50 text-slate-800 font-bold text-[11px]">
+                  <th className="border border-slate-300 p-2 w-12 text-center">#</th>
+                  <th className="border border-slate-300 p-2 min-w-[180px]">Sequence of Basic Job Steps</th>
+                  <th className="border border-slate-300 p-2 min-w-[140px]">Potential Hazards</th>
+                  <th className="border border-slate-300 p-2 min-w-[130px]">Risk</th>
+                  <th className="border border-slate-300 p-2 min-w-[200px]">Safeguard / Control to be Place</th>
+                  <th className="border border-slate-300 p-2 min-w-[150px]">Responsibility</th>
+                  <th className="border border-slate-300 p-2 w-24 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jsaEntries.map(({ originalIdx, row }, jsaIdx) => (
+                  <tr key={originalIdx} className="hover:bg-sky-50/30 align-top">
+                    <td className="border border-slate-300 p-2 text-center font-mono font-bold text-slate-600">
+                      <div>{jsaIdx + 1}</div>
+                      <div className="flex flex-col items-center gap-0.5 mt-1">
+                        <button
+                          type="button"
+                          disabled={jsaIdx === 0}
+                          onClick={() => handleMoveJsaRow(jsaIdx, -1)}
+                          className="text-[10px] leading-none px-1 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30"
+                          title="Move step up"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          disabled={jsaIdx === jsaEntries.length - 1}
+                          onClick={() => handleMoveJsaRow(jsaIdx, 1)}
+                          className="text-[10px] leading-none px-1 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30"
+                          title="Move step down"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                    </td>
+                    <td className="border border-slate-300 p-1.5">
+                      <textarea
+                        rows={2}
+                        value={row.basicStep}
+                        onChange={(e) => handleUpdateJsaField(originalIdx, 'basicStep', e.target.value)}
+                        placeholder="Enter basic job step..."
+                        className="w-full p-1.5 bg-slate-50/50 hover:bg-white focus:bg-white rounded border border-slate-200 focus:border-[#006398] focus:outline-none text-xs resize-y"
+                      />
+                    </td>
+                    <td className="border border-slate-300 p-1.5">
+                      <textarea
+                        rows={2}
+                        value={row.potentialHazard}
+                        onChange={(e) => handleUpdateJsaField(originalIdx, 'potentialHazard', e.target.value)}
+                        placeholder="Enter potential hazard..."
+                        className="w-full p-1.5 bg-slate-50/50 hover:bg-white focus:bg-white rounded border border-slate-200 focus:border-[#006398] focus:outline-none text-xs resize-y"
+                      />
+                    </td>
+                    <td className="border border-slate-300 p-1.5">
+                      <textarea
+                        rows={2}
+                        value={row.riskDetails}
+                        onChange={(e) => handleUpdateJsaField(originalIdx, 'riskDetails', e.target.value)}
+                        placeholder="Enter risk (e.g. Slip/Trip)..."
+                        className="w-full p-1.5 bg-slate-50/50 hover:bg-white focus:bg-white rounded border border-slate-200 focus:border-[#006398] focus:outline-none text-xs resize-y"
+                      />
+                    </td>
+                    <td className="border border-slate-300 p-1.5">
+                      <textarea
+                        rows={2}
+                        value={row.safeguardCtrl}
+                        onChange={(e) => handleUpdateJsaField(originalIdx, 'safeguardCtrl', e.target.value)}
+                        placeholder="Enter safeguard / control..."
+                        className="w-full p-1.5 bg-slate-50/50 hover:bg-white focus:bg-white rounded border border-slate-200 focus:border-[#006398] focus:outline-none text-xs resize-y"
+                      />
+                    </td>
+                    <td className="border border-slate-300 p-1.5">
+                      <input
+                        type="text"
+                        list="jsa-responsibility-options"
+                        value={row.responsibility}
+                        onChange={(e) => handleUpdateJsaField(originalIdx, 'responsibility', e.target.value)}
+                        placeholder="Select or type role..."
+                        className="w-full p-1.5 bg-slate-50/50 hover:bg-white focus:bg-white rounded border border-slate-200 focus:border-[#006398] focus:outline-none text-xs font-mono"
+                      />
+                    </td>
+                    <td className="border border-slate-300 p-1.5 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleInsertJsaStepBelow(originalIdx)}
+                          className="p-1 text-[#006398] hover:bg-sky-50 rounded transition"
+                          title="Insert blank JSA step below"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">add_circle</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteJsaRow(originalIdx)}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 transition"
+                          title="Delete JSA Line Item"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">delete</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* IDENTIFIED HAZARDS LIST & CONTROL STATUS */}
       <div className="space-y-3 pt-2">
         <div className="flex items-center justify-between">
           <div>
             <h4 className="font-bold text-sm text-slate-900">
-              Identified Hazards &amp; Control Measures ({hazards.length})
+              Identified Hazards &amp; Control Measures ({nonJsaEntries.length})
             </h4>
             <p className="text-xs text-slate-500">
               Click any hazard row below to activate and re-evaluate its score in the 5×5 matrix.
@@ -1154,17 +1546,18 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
           </div>
         </div>
 
-        {hazards.length === 0 ? (
+        {nonJsaEntries.length === 0 ? (
           <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
             <span className="material-symbols-outlined text-[36px] text-slate-300">warning</span>
-            <p className="text-xs font-semibold text-slate-700">No hazard controls have been added yet</p>
+            <p className="text-xs font-semibold text-slate-700">No 5×5 risk matrix hazard controls added yet</p>
             <p className="text-[11px] text-slate-400">
               Use the form below or pick a preset to add work safety hazards.
             </p>
           </div>
         ) : (
           <div className="space-y-2.5">
-            {hazards.map((hazard, idx) => {
+            {nonJsaEntries.map(({ hazard, originalIdx }) => {
+              const idx = originalIdx;
               const isSelected = selectedHazardIdx === idx;
               const hRisk = extractHazardRisk(hazard);
               const isCritOrHigh = hRisk.score >= 9 || hazard.RiskLevel === 'HIGH' || hazard.RiskLevel === 'CRIT';
@@ -1231,7 +1624,7 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
 
                   <div className="flex items-center gap-2 font-mono text-xs self-end md:self-center">
                     <select
-                      value={hazard.RiskLevel}
+                      value={hazard.RiskLevel || String(hRisk.score || '')}
                       onChange={(e) => {
                         const val = e.target.value;
                         const num = Number(val);
@@ -1261,7 +1654,7 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
                       }}
                       className="px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold"
                     >
-                      {!['25', '20', '16', '15', '12', '10', '9', '8', '6', '5', '4', '3', '2', '1', 'CRIT', 'HIGH', 'MED', 'LOW'].includes(hazard.RiskLevel) && (
+                      {hazard.RiskLevel && !['25', '20', '16', '15', '12', '10', '9', '8', '6', '5', '4', '3', '2', '1', 'CRIT', 'HIGH', 'MED', 'LOW'].includes(hazard.RiskLevel) && (
                         <option value={hazard.RiskLevel}>Score {hazard.RiskLevel}</option>
                       )}
                       <optgroup label="Critical Risk (Red)">
@@ -1342,11 +1735,11 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
             <span className="text-[11px] text-slate-400 hidden sm:inline">Click to load into form</span>
             <button
               type="button"
-              onClick={() => setShowJhaModal(true)}
+              onClick={() => setShowJsaF4Modal(true)}
               className="inline-flex items-center gap-1 px-3 py-1 bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-300 rounded-xl font-bold text-xs transition cursor-pointer shadow-2xs shrink-0"
             >
               <span className="material-symbols-outlined text-[15px] text-teal-700">menu_book</span>
-              <span>Browse All JHA Templates (11 Standards)</span>
+              <span>JSA F4 Help ({jsaTemplateCount ?? '...'})</span>
             </button>
           </div>
         </div>
@@ -1500,7 +1893,20 @@ export const RiskMatrix5x5Section: React.FC<RiskMatrix5x5SectionProps> = ({
         </div>
       </div>
 
-      {/* GFL Corporate JHA Templates Modal */}
+      {/* SAP /JSA Master Presets F4 Value Help Modal */}
+      <JsaF4ValueHelpModal
+        isOpen={showJsaF4Modal}
+        onClose={() => setShowJsaF4Modal(false)}
+        plant={plant}
+        permitType={permitType}
+        jobDesc={jobDesc}
+        existingJsaCount={jsaEntries.length}
+        onApplyTemplateSteps={handleApplyJsaTemplateSteps}
+        onImportSingleStep={handleImportSingleJsaStep}
+        onOpenLegacyJha={() => setShowJhaModal(true)}
+      />
+
+      {/* GFL Corporate JHA Templates Modal (Fallback Standard Templates) */}
       <JhaTemplatesModal
         isOpen={showJhaModal}
         onClose={() => setShowJhaModal(false)}

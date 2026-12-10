@@ -32,6 +32,7 @@ export const ODATA_ENTITIES = {
   CHECKLIST: 'Checklist',
   CHK: 'CHK',
   WORK_CENTER: 'WorkCenter',
+  JSA: 'JSA',
 
   // Backward compatibility aliases
   HAZARDS: 'HazardControl',

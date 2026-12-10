@@ -100,7 +100,8 @@ export function getNextApprovalStep(
   existingApprovals: ApprovalRecord[] = [],
   permitStatus?: string,
   permitType?: string,
-  timeBandOrTime?: TimeBandId | string | Date | null
+  timeBandOrTime?: TimeBandId | string | Date | null,
+  maxRiskScore?: number
 ): NextApprovalStepInfo {
   const nextSeqNo = calculateNextSeqNo(existingApprovals);
   const activeApprovals = getActiveCycleApprovals(existingApprovals, permitStatus);
@@ -165,9 +166,9 @@ export function getNextApprovalStep(
     };
   }
 
-  // 2. If permitType is provided, evaluate according to the Official GFL Time-Band Matrix
+  // 2. If permitType is provided, evaluate according to the Official GFL Time-Band & Risk Matrix
   if (permitType?.trim()) {
-    const policy = getRequiredApproversForPermit(permitType, timeBandOrTime);
+    const policy = getRequiredApproversForPermit(permitType, timeBandOrTime, maxRiskScore);
 
     // If policy states Approver sign not required (e.g. Cold Work)
     if (!policy.isApprovalRequired) {
@@ -215,7 +216,7 @@ export function getNextApprovalStep(
         roleId: 'PTW_APPR3',
         action: 'AP',
         roleTitle: 'PTW Approver III',
-        pendingRoleName: 'Approver III (HSE Head / Shift Manager)',
+        pendingRoleName: 'Approver III (Safety HOD / Dy Unit Head / Plant HOD)',
         isFullyApproved: false,
         stepIndex: requiredRoles.indexOf('PTW_APPR3') + 1
       };

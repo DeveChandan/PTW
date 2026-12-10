@@ -1,6 +1,8 @@
 import { prepareIsolationCreate } from './isolation.validation';
 import { entityKey, WorkflowUnconfirmedError, backendWorkflowApi } from './backendWorkflow.api';
 import { odataClient } from '../odataClient';
+import { offlineDb } from '../../offline/offlineDb';
+import { isNetworkUnreachableError } from '../../offline/offlineNetwork';
 import schema from '../permitCreateSchema.json';
 import type { SapIsolationHeader, SapIsolationItem, SapIsolationResponse } from '../../types/isolation.types';
 
@@ -191,17 +193,38 @@ class IsolationApiService {
       }
     }
 
-    const response = await odataClient.get<SapIsolationResponse>(`Isolation?$expand=_Item${query}`, { signal });
-    if (!Array.isArray(response.data?.value)) throw new Error('SAP did not return isolation certificates.');
-    const localLinks = getStoredPermitLinks();
-    const result = response.data.value.map((iso) => ({
-      ...iso,
-      PermitNo: iso.PermitNo?.trim() || localLinks[iso.IsolationNo] || ''
-    }));
+    const filterSnapshot = (rows: SapIsolationHeader[]) =>
+      rows.filter((iso) => {
+        if (cleanPermitNo && (iso.PermitNo || '').trim() !== cleanPermitNo) return false;
+        if (cleanStatus && cleanStatus !== 'ALL' && (iso.Status || '').trim().toUpperCase() !== cleanStatus.toUpperCase()) return false;
+        if (isTemplateOnly && (iso.IsTemplate || '').toString().trim().toUpperCase() !== 'X') return false;
+        return true;
+      });
 
-    this.cache.set(cacheKey, { timestamp: Date.now(), data: result });
-    setSessionCachedData(cacheKey, result);
-    return result;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const snap = await offlineDb.getIsolationsSnapshot();
+      if (snap.length > 0) return filterSnapshot(snap);
+    }
+
+    try {
+      const response = await odataClient.get<SapIsolationResponse>(`Isolation?$expand=_Item${query}`, { signal });
+      if (!Array.isArray(response.data?.value)) throw new Error('SAP did not return isolation certificates.');
+      const localLinks = getStoredPermitLinks();
+      const result = response.data.value.map((iso) => ({
+        ...iso,
+        PermitNo: iso.PermitNo?.trim() || localLinks[iso.IsolationNo] || ''
+      }));
+
+      this.cache.set(cacheKey, { timestamp: Date.now(), data: result });
+      setSessionCachedData(cacheKey, result);
+      return result;
+    } catch (err) {
+      if (isNetworkUnreachableError(err)) {
+        const snap = await offlineDb.getIsolationsSnapshot();
+        if (snap.length > 0) return filterSnapshot(snap);
+      }
+      throw err;
+    }
   }
 
   /**

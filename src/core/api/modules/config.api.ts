@@ -1,4 +1,6 @@
 import { odataClient } from '../odataClient';
+import { offlineDb } from '../../offline/offlineDb';
+import { isNetworkUnreachableError } from '../../offline/offlineNetwork';
 import { ConfigType, SapConfigRecord, SapConfigResponse } from '../../types/config.types';
 
 /**
@@ -240,6 +242,13 @@ class ConfigApiService {
     if (!forceRefresh && this.cache.has(cacheKey)) {
       return this.cache.get(cacheKey)!;
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineRows = await offlineDb.getConfig(type);
+      if (offlineRows && offlineRows.length > 0) {
+        this.cache.set(cacheKey, offlineRows);
+        return offlineRows;
+      }
+    }
 
     try {
       // Live HTTP GET call to SAP Gateway endpoint
@@ -256,6 +265,7 @@ class ConfigApiService {
 
       if (activeRecords.length > 0) {
         this.cache.set(cacheKey, activeRecords);
+        void offlineDb.saveConfig(type, activeRecords).catch(() => undefined);
         return activeRecords;
       }
 
@@ -266,6 +276,13 @@ class ConfigApiService {
       this.cache.set(cacheKey, fallback);
       return fallback;
     } catch (error) {
+      if (isNetworkUnreachableError(error)) {
+        const offlineRows = await offlineDb.getConfig(type);
+        if (offlineRows && offlineRows.length > 0) {
+          this.cache.set(cacheKey, offlineRows);
+          return offlineRows;
+        }
+      }
       if (!import.meta.env.DEV) { console.warn('[ConfigApi] SAP configuration unavailable.'); return []; }
       console.warn(`[ConfigApi] Live fetch for Config_Type='${type}' failed, using fallback data. Reason:`, error);
       const fallback = FALLBACK_CONFIG_DATA[type] || [];

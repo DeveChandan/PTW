@@ -4,6 +4,8 @@ import { PermitAuditEntry } from '../../types/ptw.types';
 import { ODataCollectionResponse } from '../../types/odata.types';
 import { SapUserRoleRecord, SapUserRoleResponse, PFCGUserRecord, WorkCenterRecord } from '../../types/admin.types';
 import { authApi } from './auth.api';
+import { offlineDb } from '../../offline/offlineDb';
+import { isNetworkUnreachableError } from '../../offline/offlineNetwork';
 
 export interface PlantMasterRecord {
   PlantId: string;
@@ -67,6 +69,10 @@ export const adminApi = {
    */
   async getWorkCenters(plant?: string, signal?: AbortSignal): Promise<WorkCenterRecord[]> {
     const cleanPlant = plant?.trim().toUpperCase().replace(/'/g, "''");
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cached = await offlineDb.getWorkCenters(cleanPlant);
+      if (cached) return cached;
+    }
     const applyExpr = cleanPlant
       ? `filter(Plant eq '${cleanPlant}')/groupby((Plant,WorkCenter,WorkCenterDescription))`
       : 'groupby((Plant,WorkCenter,WorkCenterDescription))';
@@ -83,46 +89,56 @@ export const adminApi = {
     let params: Record<string, string> | undefined = queryParams;
     let page = 0;
 
-    while (nextUrl && page < 20) {
-      page += 1;
-      const currentUrl: string = nextUrl;
-      const response = await odataClient.get<
-        ODataCollectionResponse<WorkCenterRecord> & { '@odata.nextLink'?: string }
-      >(currentUrl, {
-        params,
-        signal,
-        timeout: 15000,
-      });
-
-      if (!Array.isArray(response.data?.value)) {
-        throw new Error('SAP returned an invalid WorkCenter response.');
-      }
-
-      for (const wc of response.data.value) {
-        allRows.push({
-          Plant: (wc.Plant || '').trim(),
-          WorkCenter: (wc.WorkCenter || '').trim(),
-          WorkCenterDescription: (wc.WorkCenterDescription || '').trim(),
+    try {
+      while (nextUrl && page < 20) {
+        page += 1;
+        const currentUrl: string = nextUrl;
+        const response = await odataClient.get<
+          ODataCollectionResponse<WorkCenterRecord> & { '@odata.nextLink'?: string }
+        >(currentUrl, {
+          params,
+          signal,
+          timeout: 15000,
         });
+
+        if (!Array.isArray(response.data?.value)) {
+          throw new Error('SAP returned an invalid WorkCenter response.');
+        }
+
+        for (const wc of response.data.value) {
+          allRows.push({
+            Plant: (wc.Plant || '').trim(),
+            WorkCenter: (wc.WorkCenter || '').trim(),
+            WorkCenterDescription: (wc.WorkCenterDescription || '').trim(),
+          });
+        }
+
+        const rawNext = response.data['@odata.nextLink'];
+        if (rawNext) {
+          const idx = rawNext.indexOf(ODATA_ENTITIES.WORK_CENTER);
+          nextUrl = idx >= 0 ? rawNext.slice(idx) : rawNext;
+          params = undefined;
+        } else {
+          nextUrl = null;
+        }
       }
 
-      const rawNext = response.data['@odata.nextLink'];
-      if (rawNext) {
-        const idx = rawNext.indexOf(ODATA_ENTITIES.WORK_CENTER);
-        nextUrl = idx >= 0 ? rawNext.slice(idx) : rawNext;
-        params = undefined;
-      } else {
-        nextUrl = null;
+      const seen = new Set<string>();
+      const deduped = allRows.filter((wc) => {
+        const key = `${wc.Plant}::${wc.WorkCenter}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      void offlineDb.saveWorkCenters(cleanPlant || 'ALL', deduped).catch(() => undefined);
+      return deduped;
+    } catch (err) {
+      if (isNetworkUnreachableError(err)) {
+        const cached = await offlineDb.getWorkCenters(cleanPlant);
+        if (cached) return cached;
       }
+      throw err;
     }
-
-    const seen = new Set<string>();
-    return allRows.filter((wc) => {
-      const key = `${wc.Plant}::${wc.WorkCenter}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
   },
 
   /**

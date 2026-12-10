@@ -166,6 +166,7 @@ export interface PermitInfoRecord {
   // Blank & Template Indicators (SAP OData V4)
   IsBlank?: 'X' | ' ' | string; // 'X' when created as blank permit (without reference)
   IsTemplate?: 'X' | ' ' | string; // 'X' when permit is marked/saved as reusable template
+  RiskLevel?: string; // 5x5 Risk Matrix Score ('1'..'25'), MaxLength 10
 
   SAP__Messages?: SapMessageItem[];
 }
@@ -229,9 +230,15 @@ export interface SafetyRecord {
 export interface HazardControlRecord {
   PermitNo: string; // Key, MaxLength 10
   ItemNo: string; // Key, MaxLength 4
-  HazardCode: string; // Hazard Code (FIRE, GAS, ELEC, etc.), MaxLength 10
+  Plant?: string; // Plant code (e.g. 1002) for JSA steps
+  JsaTemplateName?: string; // JSA Template Name (e.g. COLD WORK)
+  Location?: string; // Plant Location (e.g. CMS PLANT)
+  BasicStep?: string; // Sequence of Basic Job Steps (JSA)
+  Responsibility?: string; // JSA Responsibility role/owner
+  RiskDetails?: string; // JSA Risk Details
+  HazardCode: string; // Hazard Code (FIRE, GAS, ELEC, JSA, etc.), MaxLength 10
   HazardDesc: string; // Hazard Description, MaxLength 255
-  RiskLevel: string; // LOW, MED, HIGH, CRIT, MaxLength 10
+  RiskLevel?: string; // Legacy optional field (now stored on PermitInfo.RiskLevel)
   ControlCode: string; // Control Code (FIRE01, GAS01, etc.), MaxLength 10
   ControlDesc: string; // Control Description, MaxLength 255
   ControlStatus: string; // OPEN, CLOSED, DONE, MaxLength 10

@@ -3,6 +3,8 @@ import { configApi } from '../api/modules/config.api';
 import { checklistApi } from '../api/modules/checklist.api';
 import { clearProtectedStorage } from './clearProtectedStorage';
 import { getDefaultSapClient } from './sapClient';
+import { offlineDb, OFFLINE_SESSION_TTL_MS } from '../offline/offlineDb';
+import { isNetworkUnreachableError, probeSapReachability } from '../offline/offlineNetwork';
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { odataClient, authApi } from '../api';
 
@@ -194,6 +196,7 @@ interface SapAuthContextType {
   isAuthenticated: boolean;
   loading: boolean;
   isSessionRestoring: boolean;
+  isOfflineSession: boolean;
   isReauthRequired: boolean;
   setIsReauthRequired: (val: boolean) => void;
   reauthenticate: (password: string) => Promise<boolean>;
@@ -259,7 +262,9 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [isSessionRestoring, setIsSessionRestoring] = useState<boolean>(true);
+  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(false);
   const [isReauthRequired, setIsReauthRequired] = useState<boolean>(false);
+  const lastLoginFailureWasNetworkRef = React.useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [activeModule, setActiveModule] = useState<ModuleId>('permit-create');
   const restoreControllerRef = React.useRef<AbortController | null>(null);
@@ -313,26 +318,71 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const tryRestoreOfflineSession = async (client: string): Promise<boolean> => {
+    const cached = await offlineDb.getValidSession(client);
+    if (!cached || !cached.user?.id) return false;
+    const roles = normalizePtwRoles(cached.user.roles || []);
+    const restoredUser: SapUser = {
+      ...cached.user,
+      roles,
+      roleScopes: cached.roleScopes || cached.user.roleScopes || [],
+      unlockedModules: computeUnlockedModules(roles)
+    };
+    setUser(restoredUser);
+    setIsAuthenticated(true);
+    setIsOfflineSession(true);
+    setActiveModule(restoredUser.unlockedModules[0] || 'permit-details');
+    setIsReauthRequired(false);
+    setError(null);
+    return true;
+  };
+
   /**
    * 1. Lifecycle Hook: Auto-restore session from SAP environment on app mount.
-   * Identity is always verified through the current SAP server session.
+   * Identity is always verified through the current SAP server session when online;
+   * if offline / network unreachable, restores a shift-scoped offline_session from IndexedDB.
    */
   useEffect(() => {
     const controller = new AbortController();
     restoreControllerRef.current = controller;
+    const client = getDefaultSapClient();
     const timeout = window.setTimeout(() => {
       controller.abort();
       restoreControllerRef.current = null;
-      setError('SAP session discovery took too long. Please sign in, or ask support to check the SAP startup and PTW OData services.');
-      setIsSessionRestoring(false);
+      void tryRestoreOfflineSession(client).then((restored) => {
+        if (!restored) {
+          setError('SAP session discovery took too long. Please sign in, or ask support to check the SAP startup and PTW OData services.');
+        }
+        setIsSessionRestoring(false);
+      });
     }, 20000);
     const restoreSession = async () => {
       try {
-        sessionStorage.removeItem('gfl_ptw_user_session_v1');
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const restored = await tryRestoreOfflineSession(client);
+          if (!restored) {
+            try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
+          }
+          return;
+        }
 
-        await login({ userId: '', client: getDefaultSapClient() }, { silent: true, signal: controller.signal });
+        const ok = await login({ userId: '', client }, { silent: true, signal: controller.signal });
+        if (!ok && !controller.signal.aborted) {
+          if (lastLoginFailureWasNetworkRef.current) {
+            await tryRestoreOfflineSession(client);
+          } else {
+            const hasOfflineSession = await offlineDb.getValidSession(client);
+            if (hasOfflineSession && (await probeSapReachability(client)) === 'UNREACHABLE') {
+              await tryRestoreOfflineSession(client);
+            }
+          }
+        }
       } catch (err) {
         console.warn('[SapAuth] Session restoration error:', err);
+        if (!controller.signal.aborted && isNetworkUnreachableError(err)) {
+          const restored = await tryRestoreOfflineSession(client);
+          if (restored) return;
+        }
         try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* Storage may be blocked. */ }
       } finally {
         window.clearTimeout(timeout);
@@ -498,19 +548,32 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
       setUser(loggedInUser);
       setIsAuthenticated(true);
+      setIsOfflineSession(false);
+      lastLoginFailureWasNetworkRef.current = false;
       setActiveModule(unlocked[0] || 'permit-details');
       setIsReauthRequired(false);
       if (!options?.silent) {
         setError(null);
       }
       persistSession(loggedInUser, client, lang, credentials);
+      const nowMs = Date.now();
+      void offlineDb.saveSession({
+        client,
+        userId: targetId,
+        user: loggedInUser,
+        roleScopes,
+        syncedAt: nowMs,
+        expiresAt: nowMs + OFFLINE_SESSION_TTL_MS
+      }).catch(() => undefined);
       return true;
     } catch (err) {
       if (cancelled()) return false;
+      lastLoginFailureWasNetworkRef.current = isNetworkUnreachableError(err);
       authApi.clearSession();
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
       setUser(null);
       setIsAuthenticated(false);
+      setIsOfflineSession(false);
       setError(err instanceof Error ? err.message : 'SAP sign-in failed.');
       return false;
     } finally {
@@ -528,6 +591,7 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ++loginAttemptRef.current;
     restoreControllerRef.current?.abort();
     clearProtectedStorage();
+    void offlineDb.clearReadCachesAndSession();
     configApi.clearCache();
     checklistApi.clearCache();
     try {
@@ -539,6 +603,7 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     setUser(null);
     setIsAuthenticated(false);
+    setIsOfflineSession(false);
     setIsReauthRequired(false);
     setLoading(false);
   };
@@ -611,6 +676,7 @@ export const SapAuthProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isAuthenticated,
         loading,
         isSessionRestoring,
+        isOfflineSession,
         isReauthRequired,
         setIsReauthRequired,
         reauthenticate,

@@ -1723,3 +1723,160 @@ test('OData $batch changeset builder and parser handle multi-part checklist and 
   }
 });
 
+test('Risk Score > 12 escalates permits to 3rd Level Approval (PTW_APPR3) and blocks Cold Work auto-approval', async () => {
+  const { buildSync } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+  const result = buildSync({
+    stdin: {
+      contents: `
+        export * from './src/core/ptw/approvalMatrix.ts';
+        export { getNextApprovalStep } from './src/core/api/modules/permitApprover.api.ts';
+        export { preparePermitCreate } from './src/core/api/modules/permitCreate.validation.ts';
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts'
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    define: { 'import.meta.env.VITE_ODATA_BASE_URL': '""' }
+  });
+  const compiled = { exports: {} };
+  new Function('require', 'module', 'exports', result.outputFiles[0].text)(
+    createRequire(import.meta.url),
+    compiled,
+    compiled.exports
+  );
+  const {
+    HIGH_RISK_APPROVAL_THRESHOLD,
+    getMaxHazardRiskScore,
+    getPermitMaxRiskScore,
+    getRequiredApproversForPermit,
+    getNextApprovalStep,
+    preparePermitCreate
+  } = compiled.exports;
+
+  assert.equal(HIGH_RISK_APPROVAL_THRESHOLD, 12);
+
+  // 1. getMaxHazardRiskScore reads numeric scores across all hazard rows (including JSA rows)
+  assert.equal(
+    getMaxHazardRiskScore([
+      { HazardCode: 'JSA', ControlCode: 'JSA01', RiskLevel: '16' },
+      { HazardCode: 'MECH', ControlCode: 'GUARD', RiskLevel: '9' }
+    ]),
+    16
+  );
+  assert.equal(
+    getMaxHazardRiskScore([
+      { HazardCode: 'JSA', ControlCode: 'JSA01', RiskLevel: '4' },
+      { HazardCode: 'FIRE', ControlCode: 'EXT', RiskLevel: '12' }
+    ]),
+    12
+  );
+
+  // 2. Cold Work boundaries:
+  // - 1–3: [] (no approval required)
+  // - 4–25: ['PTW_APPR1', 'PTW_APPR2'] ONLY (never PTW_APPR3 for Cold Work)
+  const coldAt3 = getRequiredApproversForPermit('COLD', 'DAY', 3);
+  assert.deepEqual(coldAt3.requiredRoles, []);
+  assert.equal(coldAt3.isApprovalRequired, false);
+  assert.equal(Boolean(coldAt3.isHighRiskEscalation), false);
+
+  const coldAt4 = getRequiredApproversForPermit('COLD', 'DAY', 4);
+  assert.deepEqual(coldAt4.requiredRoles, ['PTW_APPR1', 'PTW_APPR2']);
+  assert.equal(coldAt4.isApprovalRequired, true);
+  assert.equal(Boolean(coldAt4.isHighRiskEscalation), false);
+
+  const coldAt12Night = getRequiredApproversForPermit('COLD', 'NIGHT', 12);
+  assert.deepEqual(coldAt12Night.requiredRoles, ['PTW_APPR1', 'PTW_APPR2']);
+  assert.equal(coldAt12Night.isApprovalRequired, true);
+  assert.equal(Boolean(coldAt12Night.isHighRiskEscalation), false);
+
+  const coldAt16 = getRequiredApproversForPermit('COLD', 'DAY', 16);
+  assert.deepEqual(coldAt16.requiredRoles, ['PTW_APPR1', 'PTW_APPR2']);
+  assert.equal(coldAt16.isApprovalRequired, true);
+  assert.equal(Boolean(coldAt16.isHighRiskEscalation), false);
+
+  // Non-Cold Work at 4-12 follows standard matrix; > 12 escalates to PTW_APPR3
+  const heightAt8Day = getRequiredApproversForPermit('HGHT', 'DAY', 8);
+  assert.deepEqual(heightAt8Day.requiredRoles, ['PTW_APPR1']);
+  assert.equal(Boolean(heightAt8Day.isHighRiskEscalation), false);
+
+  const hotAt15 = getRequiredApproversForPermit('HOT', 'DAY', 15);
+  assert.deepEqual(hotAt15.requiredRoles, ['PTW_APPR1', 'PTW_APPR2', 'PTW_APPR3']);
+  assert.equal(hotAt15.isHighRiskEscalation, true);
+
+  // 3. getNextApprovalStep routes to PTW_APPR3 after Level 1 & Level 2 sign when maxRiskScore = 16
+  const nextStep = getNextApprovalStep(
+    [
+      { Stage: 'APPR', SeqNo: '1', RoleId: 'PTW_APPR1', Action: 'AP', SignedBy: 'APPR1_USER' },
+      { Stage: 'APPR', SeqNo: '2', RoleId: 'PTW_APPR2', Action: 'AP', SignedBy: 'APPR2_USER' }
+    ],
+    'CRTD',
+    'HOT',
+    'DAY',
+    16
+  );
+  assert.equal(nextStep.isFullyApproved, false);
+  assert.equal(nextStep.stage, 'APPR');
+  assert.equal(nextStep.seqNo, '3');
+  assert.equal(nextStep.roleId, 'PTW_APPR3');
+  assert.equal(nextStep.stepIndex, 3);
+  assert.ok(nextStep.pendingRoleName.includes('Safety HOD'));
+
+  // 4. preparePermitCreate sends RiskLevel on PermitInfo header (not _HazardControl) and blocks Cold Work fast-track when RiskLevel >= 4
+  assert.equal(getPermitMaxRiskScore({ RiskLevel: '16', _HazardControl: [] }), 16);
+  const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const baseColdPayload = {
+    PermitType: 'COLD',
+    Werks: '1002',
+    Location: 'CMS PLANT',
+    ExecDept: 'MAINT',
+    Aufnr: '40000123',
+    JobDesc: 'PUMP MAINTENANCE',
+    ValidFromD: futureDate,
+    ValidFromT: '09:00:00',
+    ValidToD: futureDate,
+    ValidToT: '17:00:00',
+    PersonsQty: 0,
+    IsolationRequired: 'N',
+    GasTestRequired: 'N',
+    Status: 'APPR'
+  };
+
+  const highRiskPrepared = preparePermitCreate({
+    ...baseColdPayload,
+    RiskLevel: '16',
+    _HazardControl: [{ HazardCode: 'MECH', HazardDesc: 'Rotating shaft', ControlCode: 'LOTO', ControlDesc: 'Apply LOTO' }]
+  });
+  assert.equal(highRiskPrepared.Status, 'CRTD');
+  assert.equal(highRiskPrepared.RiskLevel, '16');
+  assert.equal(highRiskPrepared._HazardControl[0].RiskLevel, undefined);
+
+  const midRisk4Prepared = preparePermitCreate({
+    ...baseColdPayload,
+    RiskLevel: '4',
+    _HazardControl: [{ HazardCode: 'MECH', HazardDesc: 'Rotating shaft', ControlCode: 'LOTO', ControlDesc: 'Apply LOTO' }]
+  });
+  assert.equal(midRisk4Prepared.Status, 'CRTD');
+  assert.equal(midRisk4Prepared.RiskLevel, '4');
+
+  const midRisk12Prepared = preparePermitCreate({
+    ...baseColdPayload,
+    RiskLevel: '12',
+    _HazardControl: [{ HazardCode: 'MECH', HazardDesc: 'Rotating shaft', ControlCode: 'LOTO', ControlDesc: 'Apply LOTO' }]
+  });
+  assert.equal(midRisk12Prepared.Status, 'CRTD');
+  assert.equal(midRisk12Prepared.RiskLevel, '12');
+
+  const lowRisk3Prepared = preparePermitCreate({
+    ...baseColdPayload,
+    RiskLevel: '3',
+    _HazardControl: [{ HazardCode: 'MECH', HazardDesc: 'Rotating shaft', ControlCode: 'LOTO', ControlDesc: 'Apply LOTO' }]
+  });
+  assert.equal(lowRisk3Prepared.Status, 'APPR');
+  assert.equal(lowRisk3Prepared.RiskLevel, '3');
+});
+
+

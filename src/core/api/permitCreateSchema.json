@@ -525,6 +525,13 @@
       "scale": null,
       "nullable": true
     },
+    "RiskLevel": {
+      "type": "Edm.String",
+      "maxLength": "10",
+      "precision": null,
+      "scale": null,
+      "nullable": true
+    },
     "SAP__Messages": {
       "type": "Collection(com.sap.gateway.srvd_a2x.zptw_services.v0001.SAP__Message)",
       "maxLength": null,
@@ -799,6 +806,48 @@
       "scale": null,
       "nullable": false
     },
+    "Plant": {
+      "type": "Edm.String",
+      "maxLength": "10",
+      "precision": null,
+      "scale": null,
+      "nullable": false
+    },
+    "JsaTemplateName": {
+      "type": "Edm.String",
+      "maxLength": "100",
+      "precision": null,
+      "scale": null,
+      "nullable": false
+    },
+    "Location": {
+      "type": "Edm.String",
+      "maxLength": "100",
+      "precision": null,
+      "scale": null,
+      "nullable": false
+    },
+    "BasicStep": {
+      "type": "Edm.String",
+      "maxLength": "255",
+      "precision": null,
+      "scale": null,
+      "nullable": false
+    },
+    "Responsibility": {
+      "type": "Edm.String",
+      "maxLength": "255",
+      "precision": null,
+      "scale": null,
+      "nullable": false
+    },
+    "RiskDetails": {
+      "type": "Edm.String",
+      "maxLength": "255",
+      "precision": null,
+      "scale": null,
+      "nullable": false
+    },
     "HazardCode": {
       "type": "Edm.String",
       "maxLength": "10",
@@ -809,13 +858,6 @@
     "HazardDesc": {
       "type": "Edm.String",
       "maxLength": "255",
-      "precision": null,
-      "scale": null,
-      "nullable": false
-    },
-    "RiskLevel": {
-      "type": "Edm.String",
-      "maxLength": "10",
       "precision": null,
       "scale": null,
       "nullable": false
@@ -1007,6 +1049,13 @@
     "IsTemplate": {
       "type": "Edm.String",
       "maxLength": "1",
+      "precision": null,
+      "scale": null,
+      "nullable": true
+    },
+    "RiskLevel": {
+      "type": "Edm.String",
+      "maxLength": "10",
       "precision": null,
       "scale": null,
       "nullable": true

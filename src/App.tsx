@@ -1,6 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSapAuth, MODULE_REGISTRY, ModuleId } from './core/auth/sapAuthContext';
 import type { PermitDeepInsertResponse } from './core/types/ptw.types';
+import type { QueuedPermitRecord } from './core/offline/offlineDb';
+import { offlineOutboxService } from './core/offline/offlineOutboxService';
+import { recoverInterruptedSyncingItems, syncQueuedPermits } from './core/offline/offlineSyncEngine';
+import { downloadStartOfDayWorkPack, shouldAutoSyncWorkPack } from './core/offline/offlineSyncService';
+import { useNetworkStatus } from './shared/hooks/useNetworkStatus';
+import { toast } from './shared/context/ToastContext';
+import { OfflineOutboxModal } from './features/offline/OfflineOutboxModal';
 import { SapLoginPage } from './shared/components/SapLoginPage';
 import { StitchHeader } from './shared/components/StitchHeader';
 import { ModuleLaunchpad } from './features/dashboard/ModuleLaunchpad';
@@ -33,13 +40,209 @@ export const App: React.FC = () => {
     user,
     loading,
     isSessionRestoring,
+    isOfflineSession,
     isReauthRequired,
+    setIsReauthRequired,
     reauthenticate,
     cancelReauth,
     resumeSapSession,
     skipSessionRestore,
     error
   } = useSapAuth();
+  const { isOnline, isSapReachable, justReconnected, checkConnection } = useNetworkStatus();
+  const [isOutboxModalOpen, setIsOutboxModalOpen] = useState(false);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
+  const [isAutoSyncingOutbox, setIsAutoSyncingOutbox] = useState(false);
+  const [editingOutboxRecord, setEditingOutboxRecord] = useState<QueuedPermitRecord | null>(null);
+  const autoSyncTriggeredRef = useRef(false);
+  const autoPackInFlightRef = useRef(false);
+  const wasReauthRequiredRef = useRef(false);
+  const pendingResumeSyncAfterReauthRef = useRef(false);
+  const prevConnectedRef = useRef<boolean | null>(null);
+  const offlineSessionNotifiedRef = useRef(false);
+
+  const refreshOutboxCount = useCallback(async () => {
+    const count = await offlineOutboxService.getPendingCount();
+    setPendingOutboxCount(count);
+  }, []);
+
+  useEffect(() => {
+    void recoverInterruptedSyncingItems().then((recovered) => {
+      if (recovered > 0) {
+        void refreshOutboxCount();
+        toast.info(`Recovered ${recovered} interrupted permit sync(s) back to queue.`, {
+          title: 'Outbox Recovered',
+          duration: 5000
+        });
+      }
+    });
+    void refreshOutboxCount();
+    return offlineOutboxService.subscribe(() => {
+      void refreshOutboxCount();
+    });
+  }, [refreshOutboxCount]);
+
+  // Notify user on live online <-> offline transitions and offline session restoration
+  useEffect(() => {
+    if (!isAuthenticated) {
+      prevConnectedRef.current = null;
+      offlineSessionNotifiedRef.current = false;
+      return;
+    }
+    const isConnected = isOnline && isSapReachable;
+    if (isOfflineSession && user && !offlineSessionNotifiedRef.current) {
+      offlineSessionNotifiedRef.current = true;
+      toast.info(
+        `Offline shift session restored for ${user.id}. Queued permits will sync when SAP reconnects.`,
+        { title: 'Offline Session Active', duration: 6000 }
+      );
+    }
+    if (prevConnectedRef.current === null) {
+      prevConnectedRef.current = isConnected;
+      return;
+    }
+    if (prevConnectedRef.current && !isConnected) {
+      toast.warning(
+        'SAP connection lost. Offline Mode active — use synced Work Pack data to create and queue permits.',
+        { title: 'Offline Mode Active', duration: 6000 }
+      );
+    } else if (!prevConnectedRef.current && isConnected) {
+      toast.success(
+        pendingOutboxCount > 0
+          ? `SAP connection restored. Syncing ${pendingOutboxCount} queued permit(s)...`
+          : 'SAP Gateway connection restored.',
+        { title: 'Back Online', duration: 4500 }
+      );
+    }
+    prevConnectedRef.current = isConnected;
+  }, [isAuthenticated, isOnline, isSapReachable, isOfflineSession, user, pendingOutboxCount]);
+
+  const handleSyncOutbox = useCallback(async () => {
+    setIsAutoSyncingOutbox(true);
+    try {
+      const res = await syncQueuedPermits({
+        includeFailed: false,
+        callbacks: {
+          onAuthRequired: () => {
+            pendingResumeSyncAfterReauthRef.current = true;
+            setIsReauthRequired(true);
+          }
+        }
+      });
+      await refreshOutboxCount();
+      if (res.synced.length > 0) {
+        const permitNos = res.synced.map((r) => r.sapPermitNo || r.localId).join(', ');
+        toast.success(`Synced ${res.synced.length} offline permit(s) to SAP: ${permitNos}.`, {
+          title: 'Offline Permits Synced',
+          duration: 7000
+        });
+      }
+      if (res.authRequired) {
+        toast.warning('SAP session expired. Sign in to resume syncing queued offline permits.', {
+          title: 'Re-authentication Required',
+          duration: 7000
+        });
+      } else if (res.networkInterrupted) {
+        toast.warning('Connection dropped mid-sync. Remaining permits stay safely queued.', {
+          title: 'Sync Paused',
+          duration: 6000
+        });
+      }
+      if (res.failed.length > 0) {
+        toast.warning(`${res.failed.length} queued permit(s) need review in Offline Pack.`, {
+          title: 'Sync Needs Attention',
+          duration: 7000
+        });
+      } else if (res.warnings.length > 0) {
+        toast.warning(res.warnings[0], {
+          title: 'Sync Completed with Warnings',
+          duration: 7000
+        });
+      }
+    } finally {
+      setIsAutoSyncingOutbox(false);
+    }
+  }, [refreshOutboxCount, setIsReauthRequired]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !isOnline || !isSapReachable || isReauthRequired) {
+      autoSyncTriggeredRef.current = false;
+      return;
+    }
+    if (justReconnected && pendingOutboxCount > 0 && !autoSyncTriggeredRef.current) {
+      autoSyncTriggeredRef.current = true;
+      void handleSyncOutbox();
+    }
+  }, [isAuthenticated, isOnline, isSapReachable, justReconnected, pendingOutboxCount, isReauthRequired, handleSyncOutbox]);
+
+  // Auto-resume queued sync immediately after SapReauthModal completes
+  useEffect(() => {
+    if (isReauthRequired) {
+      wasReauthRequiredRef.current = true;
+      return;
+    }
+    if (
+      wasReauthRequiredRef.current &&
+      pendingResumeSyncAfterReauthRef.current &&
+      isAuthenticated &&
+      isOnline &&
+      isSapReachable &&
+      pendingOutboxCount > 0
+    ) {
+      wasReauthRequiredRef.current = false;
+      pendingResumeSyncAfterReauthRef.current = false;
+      void handleSyncOutbox();
+    } else {
+      wasReauthRequiredRef.current = false;
+    }
+  }, [isReauthRequired, isAuthenticated, isOnline, isSapReachable, pendingOutboxCount, handleSyncOutbox]);
+
+  // Periodically check SAP reachability when offline or holding queued permits so VPN recovery triggers auto-sync
+  useEffect(() => {
+    if (!isAuthenticated || (isSapReachable && pendingOutboxCount === 0)) return;
+    const timer = window.setInterval(() => {
+      void checkConnection();
+    }, 25_000);
+    return () => window.clearInterval(timer);
+  }, [isAuthenticated, isSapReachable, pendingOutboxCount, checkConnection]);
+
+  // Automatically download/refresh Start-of-Day Work Pack in background (max once per 4h per user)
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !user ||
+      !isOnline ||
+      !isSapReachable ||
+      isOfflineSession ||
+      isReauthRequired ||
+      !isModuleUnlocked('permit-create')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || autoPackInFlightRef.current) return;
+      void shouldAutoSyncWorkPack(user.id).then(async (needed) => {
+        if (!needed || cancelled || autoPackInFlightRef.current) return;
+        autoPackInFlightRef.current = true;
+        try {
+          const pack = await downloadStartOfDayWorkPack(user, { includeTemplateDetails: false });
+          toast.info(
+            `Offline Work Pack ready (${pack.meta.counts.notifications} notifications, ${pack.meta.counts.orders} orders, ${pack.meta.counts.workCenters} work centers).`,
+            { title: 'Offline Pack Synced', duration: 5000 }
+          );
+        } catch (err) {
+          console.warn('[App] Background Start-of-Day Work Pack sync skipped:', err);
+        } finally {
+          autoPackInFlightRef.current = false;
+        }
+      });
+    }, 2200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isAuthenticated, user, isOnline, isSapReachable, isOfflineSession, isReauthRequired, isModuleUnlocked]);
 
   // Restore active workspace module from sessionStorage to survive page reloads and reauth
   const [selectedModule, setSelectedModuleState] = useState<ModuleId | null>(() => {
@@ -118,18 +321,39 @@ export const App: React.FC = () => {
         />
       </div>
 
-      {/* Top Corporate Command Header */}
-      <StitchHeader
-        onGoHome={() => setSelectedModule(null)}
-        isHome={selectedModule === null}
-        onOpenMap={() => setSelectedModule('safety-map')}
-        isMapActive={selectedModule === 'safety-map'}
-      />
-
-      {/* Real-time Network Disconnection Notification */}
-      <div className="no-print fixed top-16 inset-x-0 z-40">
-        <OfflineNotificationBanner />
+      {/* Sticky Top Chrome: Offline Status Banner above Corporate Command Header */}
+      <div className="no-print sticky top-0 z-40">
+        <OfflineNotificationBanner
+          pendingOutboxCount={pendingOutboxCount}
+          isSyncingOutbox={isAutoSyncingOutbox}
+          onOpenOutbox={() => setIsOutboxModalOpen(true)}
+          onSyncOutbox={() => void handleSyncOutbox()}
+        />
+        <StitchHeader
+          onGoHome={() => setSelectedModule(null)}
+          isHome={selectedModule === null}
+          onOpenMap={() => setSelectedModule('safety-map')}
+          isMapActive={selectedModule === 'safety-map'}
+          onOpenOutbox={() => setIsOutboxModalOpen(true)}
+          pendingOutboxCount={pendingOutboxCount}
+        />
       </div>
+
+      {/* Offline Work Pack & Permit Outbox Modal */}
+      <OfflineOutboxModal
+        isOpen={isOutboxModalOpen}
+        user={user}
+        onClose={() => setIsOutboxModalOpen(false)}
+        onEditOutboxPermit={(record) => {
+          setEditingOutboxRecord(record);
+          setIsOutboxModalOpen(false);
+          setSelectedModule('permit-create');
+        }}
+        onAuthRequired={() => {
+          setIsOutboxModalOpen(false);
+          setIsReauthRequired(true);
+        }}
+      />
 
       {/* In-Place Non-Destructive SAP Re-authentication Modal */}
       <SapReauthModal
@@ -141,8 +365,8 @@ export const App: React.FC = () => {
         error={error}
       />
 
-      {/* Main Content Area: Padding top for fixed header (zeroed during print) */}
-      <main className="flex-1 pt-16 min-h-[calc(100vh-4rem)] print:pt-0 print:p-0 print:m-0 print:min-h-0">
+      {/* Main Content Area: Positioned below sticky header stack */}
+      <main className="flex-1 min-h-0 print:pt-0 print:p-0 print:m-0 print:min-h-0">
         {loading ? (
           <div className="py-20 flex justify-center">
             <AppLoadingScreen
@@ -193,10 +417,14 @@ export const App: React.FC = () => {
             user={user}
             onBack={() => {
               setRevisionPermit(null);
+              setEditingOutboxRecord(null);
               setSelectedModule(null);
             }}
             onNavigateModule={(modId: any) => setSelectedModule(modId)}
             revisionPermit={revisionPermit}
+            editingOutboxRecord={editingOutboxRecord}
+            onClearEditingOutbox={() => setEditingOutboxRecord(null)}
+            onOpenOutbox={() => setIsOutboxModalOpen(true)}
           />
         ) : selectedModule === 'permit-details' ? (
           <PermitDisplayWorkspace

@@ -87,6 +87,7 @@ export interface ActiveWorkTypeItem {
 import {
   APPROVAL_MATRIX_RULES,
   getRequiredApproversForPermit,
+  getPermitMaxRiskScore,
   getTimeBand,
   type MatrixRow
 } from '../../core/ptw/approvalMatrix';
@@ -276,14 +277,15 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
   // Accounting for multiple active work types (strictest governing policy)
   const approvalPolicy = useMemo(() => {
     if (!selectedPermit) return null;
+    const maxRiskScore = getPermitMaxRiskScore(selectedPermit);
     if (activeWorkTypes.length <= 1) {
-      const base = getRequiredApproversForPermit(selectedPermit.PermitType, permitTimeBand.id);
+      const base = getRequiredApproversForPermit(selectedPermit.PermitType, permitTimeBand.id, maxRiskScore);
       return { ...base, governingTypeCode: selectedPermit.PermitType };
     }
 
     // Evaluate all active types and find strictest
     const evaluated = activeWorkTypes.map(wt => ({
-      policy: getRequiredApproversForPermit(wt.code, permitTimeBand.id),
+      policy: getRequiredApproversForPermit(wt.code, permitTimeBand.id, maxRiskScore),
       workType: wt
     }));
 
@@ -553,7 +555,8 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
       selectedPermit._Approval,
       selectedPermit.Status,
       governingType,
-      permitTimeBand.id
+      permitTimeBand.id,
+      getPermitMaxRiskScore(selectedPermit)
     );
   }, [selectedPermit, approvalPolicy, permitTimeBand]);
 
@@ -795,7 +798,8 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
         selectedPermit._Approval,
         selectedPermit.Status,
         governingType,
-        permitTimeBand.id
+        permitTimeBand.id,
+        getPermitMaxRiskScore(selectedPermit)
       );
       const signedBy = (user?.id || '').trim();
       if (!signedBy) throw new Error('Your SAP session must be verified before signing.');
@@ -870,7 +874,8 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
           updatedApprovals,
           selectedPermit.Status,
           governingType,
-          permitTimeBand.id
+          permitTimeBand.id,
+          getPermitMaxRiskScore(selectedPermit)
         );
         const optimisticStatus = postApprovalStep.isFullyApproved ? 'APPR' : selectedPermit.Status;
 
@@ -949,7 +954,13 @@ export const PermitApproverWorkspace: React.FC<PermitApproverWorkspaceProps> = (
       }
       const approvals = (p as PermitDeepInsertResponse)._Approval;
       if (!Array.isArray(approvals)) return true;
-      const step = getNextApprovalStep(approvals, p.Status, p.PermitType, undefined);
+      const step = getNextApprovalStep(
+        approvals,
+        p.Status,
+        p.PermitType,
+        undefined,
+        getPermitMaxRiskScore(p as PermitDeepInsertResponse)
+      );
       if (step.isFullyApproved || step.isRejected) return false;
       return (
         userApproverTiers.includes(step.roleId) ||

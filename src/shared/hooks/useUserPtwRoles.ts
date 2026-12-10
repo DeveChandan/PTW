@@ -7,6 +7,8 @@ import {
   type UserRoleScopeEntry
 } from '../../core/auth/ptwAccess';
 import type { SapUser } from '../../core/auth/sapAuthContext';
+import { offlineDb } from '../../core/offline/offlineDb';
+import { isNetworkUnreachableError } from '../../core/offline/offlineNetwork';
 
 export interface UserPtwRolesResult {
   roles: string[];
@@ -55,8 +57,19 @@ export function useUserPtwRoles(user: SapUser | null): UserPtwRolesResult {
           roleScopes: extractUserRoleScopes(records, user.id)
         });
       }
-    } catch {
-      // Unavailable or denied permissions never restore login-time or cached roles.
+    } catch (err) {
+      // Only fall back to shift-scoped offline_session on genuine network unreachability;
+      // online 401/403 or server denials never restore cached roles.
+      if (!controller.signal.aborted && isNetworkUnreachableError(err) && user?.id) {
+        const cached = await offlineDb.getValidSession(user.client || '');
+        if (cached && cached.userId === user.id && !controller.signal.aborted) {
+          setSnapshot({
+            key: identityKey,
+            roles: cached.user.roles || [],
+            roleScopes: cached.roleScopes || cached.user.roleScopes || []
+          });
+        }
+      }
     } finally {
       if (!controller.signal.aborted) setIsLoadingRoles(false);
     }

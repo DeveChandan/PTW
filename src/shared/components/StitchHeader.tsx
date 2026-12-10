@@ -8,16 +8,21 @@ interface StitchHeaderProps {
   isHome?: boolean;
   onOpenMap?: () => void;
   isMapActive?: boolean;
+  onOpenOutbox?: () => void;
+  pendingOutboxCount?: number;
 }
 
 export const StitchHeader: React.FC<StitchHeaderProps> = ({
   onGoHome,
   isHome = true,
   onOpenMap,
-  isMapActive = false
+  isMapActive = false,
+  onOpenOutbox,
+  pendingOutboxCount = 0
 }) => {
-  const { user, loading, logout } = useSapAuth();
-  const { isOnline } = useNetworkStatus();
+  const { user, loading, logout, isOfflineSession } = useSapAuth();
+  const { isOnline, isSapReachable } = useNetworkStatus();
+  const isLiveSapOnline = isOnline && isSapReachable;
   const [shiftLabel, setShiftLabel] = useState<string>(() => getCurrentShiftLabel());
 
   useEffect(() => {
@@ -39,7 +44,7 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
   const primaryRole = user?.roles && user.roles.length > 0 ? user.roles[0] : 'ZPTW_USER';
 
   return (
-    <header className="no-print fixed top-0 left-0 right-0 h-16 bg-white/95 backdrop-blur-lg border-b border-slate-200/80 z-40 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.06),0_1px_2px_rgba(0,0,0,0.03)] select-none">
+    <header className="no-print relative w-full h-16 bg-white/95 backdrop-blur-lg border-b border-slate-200/80 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.06),0_1px_2px_rgba(0,0,0,0.03)] select-none">
       <div className="h-16 w-full px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4 overflow-hidden">
         {/* Left Section: Brand & Product Identity */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
@@ -113,26 +118,50 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
             </button>
           )}
 
+          {/* Offline Work Pack & Outbox Trigger */}
+          {onOpenOutbox && (
+            <button
+              type="button"
+              onClick={onOpenOutbox}
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-sans font-semibold border transition-all shadow-xs shrink-0 ${
+                pendingOutboxCount > 0
+                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                  : 'bg-slate-50 hover:bg-sky-50 border-slate-200 hover:border-sky-300 text-slate-700 hover:text-[#006398]'
+              }`}
+              title="Download Start-of-Day Work Pack or manage offline queued permits"
+            >
+              <span className="material-symbols-outlined text-[16px]">
+                {pendingOutboxCount > 0 ? 'sync' : 'download'}
+              </span>
+              <span className="hidden md:inline">Offline Pack</span>
+              {pendingOutboxCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-600 text-white font-mono text-[10px] font-bold">
+                  {pendingOutboxCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Live SAP Link & Plant Shift Pill */}
           <div
             className={`hidden lg:flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-sans border shadow-xs ${
-              isOnline
+              isLiveSapOnline
                 ? 'bg-gradient-to-r from-emerald-50 to-emerald-100/50 border-emerald-200/90 text-emerald-800'
                 : 'bg-amber-50 border-amber-300 text-amber-900'
             }`}
             title={
-              isOnline
+              isLiveSapOnline
                 ? `Connected to SAP NetWeaver Gateway · ${shiftLabel}`
-                : `Network offline — check connection · ${shiftLabel}`
+                : `${isOfflineSession ? 'Offline shift session' : 'SAP Gateway unreachable'} · ${shiftLabel}`
             }
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                isOnline ? 'bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.7)]' : 'bg-amber-500'
+                isLiveSapOnline ? 'bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.7)]' : 'bg-amber-500'
               }`}
             />
             <span className="font-semibold text-[11px] whitespace-nowrap">
-              {isOnline ? 'SAP Online' : 'Offline Mode'}
+              {isLiveSapOnline ? 'SAP Online' : 'Offline Mode'}
             </span>
             <span className="text-current/75 text-[11px] font-mono hidden xl:inline whitespace-nowrap">
               | {shiftLabel}
@@ -184,7 +213,17 @@ export const StitchHeader: React.FC<StitchHeaderProps> = ({
 
           {/* Log Off Button */}
           <button
-            onClick={logout}
+            onClick={() => {
+              if (
+                pendingOutboxCount > 0 &&
+                !window.confirm(
+                  `You have ${pendingOutboxCount} offline permit(s) queued for SAP sync. They will remain in local storage until synced, but you will need to log in again to transmit them. Log off anyway?`
+                )
+              ) {
+                return;
+              }
+              logout();
+            }}
             title="Log off from SAP NetWeaver Session"
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-sans font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 bg-white rounded-lg border border-slate-200 hover:border-red-200 transition-all shadow-xs shrink-0"
           >

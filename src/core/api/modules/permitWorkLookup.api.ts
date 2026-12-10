@@ -1,4 +1,6 @@
 import odataClient from '../odataClient';
+import { offlineDb } from '../../offline/offlineDb';
+import { isNetworkUnreachableError } from '../../offline/offlineNetwork';
 
 export const WORK_CATEGORIES = ['Corrective', 'Predictive', 'Preventive', 'Inspection', 'Shutdown', 'Other'] as const;
 export type WorkCategory = typeof WORK_CATEGORIES[number];
@@ -178,8 +180,59 @@ function parseReference(value: unknown): WorkReference {
   return parsed as unknown as WorkReference;
 }
 
+export function filterWorkReferencesOffline(rows: WorkReference[], search: WorkSearch): WorkReference[] {
+  const refSource = search.source === 'notification' ? 'NOTIFICATION' : 'ORDER';
+  const refId = (search.referenceId || '').trim();
+  if (refId) {
+    return rows.filter(
+      (r) =>
+        r.ReferenceSource === refSource &&
+        r.ReferenceId.trim().toUpperCase() === refId.toUpperCase()
+    );
+  }
+
+  const allowedTypes =
+    search.source === 'notification'
+      ? ['M2']
+      : search.orderType
+        ? [search.orderType]
+        : [...availableOrderTypes(search.category)];
+
+  const byDateAndType = (includeCategory: boolean) =>
+    rows.filter((r) => {
+      if (r.ReferenceSource !== refSource) return false;
+      if (allowedTypes.length > 0 && !allowedTypes.includes(r.OrderNotifType)) return false;
+      if (!search.allDates && search.fromDate && search.toDate && isDate(search.fromDate) && isDate(search.toDate)) {
+        if (!r.WorkDate || r.WorkDate < search.fromDate || r.WorkDate > search.toDate) return false;
+      }
+      if (includeCategory) {
+        const expectedCat = CATEGORY_CODES[search.category];
+        if ((r.WorkCategory || '').trim().toUpperCase() !== expectedCat) return false;
+      }
+      return true;
+    });
+
+  const strict = byDateAndType(true);
+  if (strict.length > 0) return strict;
+  const relaxed = byDateAndType(false);
+  if (relaxed.length > 0) return relaxed;
+
+  if (!search.allDates && (search.fromDate || search.toDate)) {
+    return rows.filter((r) => r.ReferenceSource === refSource);
+  }
+  return [];
+}
+
+export async function searchOfflineWorkReferences(search: WorkSearch): Promise<WorkReference[]> {
+  const cached = await offlineDb.getAllWorkReferences();
+  return filterWorkReferencesOffline(cached.map((c) => c.row), search);
+}
+
 export const permitWorkLookupApi = {
   async search(search: WorkSearch, signal?: AbortSignal, client?: string): Promise<WorkReference[]> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return searchOfflineWorkReferences(search);
+    }
     const entity = import.meta.env.VITE_PTW_WORK_ENTITY || 'PMIntegration';
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(entity)) throw new Error('Invalid work lookup entity configuration.');
 
@@ -223,6 +276,10 @@ export const permitWorkLookupApi = {
       }
       return results;
     } catch (err) {
+      if (isNetworkUnreachableError(err)) {
+        const offlineRows = await searchOfflineWorkReferences(search);
+        if (offlineRows.length > 0) return offlineRows;
+      }
       if (filter.includes('WorkCategory eq ')) {
         try {
           return await fetchRows(`ReferenceSource eq '${refSource}'`);

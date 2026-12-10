@@ -20,6 +20,9 @@ import {
   type WorkReferenceFilterState,
   type WorkSortOption
 } from '../../core/ptw/workReferenceFilters';
+import { useNetworkStatus } from '../../shared/hooks/useNetworkStatus';
+import { offlineDb, type OfflineSyncMetaRecord, type QueuedPermitRecord } from '../../core/offline/offlineDb';
+import { offlineOutboxService } from '../../core/offline/offlineOutboxService';
 
 const SOURCES: { id: WorkSource; title: string; share: string; description: string; icon: string }[] = [
   {
@@ -93,6 +96,37 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(Boolean(selection));
   const [error, setError] = useState<string | null>(null);
+  const { isOnline, isSapReachable } = useNetworkStatus();
+  const isOfflineMode = !isOnline || !isSapReachable;
+  const [syncMeta, setSyncMeta] = useState<OfflineSyncMetaRecord | null>(null);
+  const [queuedByRefKey, setQueuedByRefKey] = useState<Record<string, QueuedPermitRecord>>({});
+
+  useEffect(() => {
+    let active = true;
+    const loadOfflineIndicators = async () => {
+      const [meta, outbox] = await Promise.all([
+        offlineDb.getSyncMeta(),
+        offlineOutboxService.listAll()
+      ]);
+      if (!active) return;
+      setSyncMeta(meta);
+      const map: Record<string, QueuedPermitRecord> = {};
+      for (const item of outbox) {
+        if (item.referenceKey && item.status !== 'SYNCED' && !map[item.referenceKey]) {
+          map[item.referenceKey] = item;
+        }
+      }
+      setQueuedByRefKey(map);
+    };
+    void loadOfflineIndicators();
+    const unsub = offlineOutboxService.subscribe(() => {
+      void loadOfflineIndicators();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   // Client-side plant, work center, area, date, priority, type/category filtering & sorting
   const [resultFilters, setResultFilters] = useState<WorkReferenceFilterState>(defaultWorkReferenceFilters);
@@ -632,6 +666,34 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
         </form>
       </SectionCard>
 
+      {/* Offline Synced Work Pack Notice */}
+      {isOfflineMode && (
+        <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50/90 text-xs text-amber-950 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="material-symbols-outlined text-[19px] text-amber-700 shrink-0">cloud_off</span>
+            <div>
+              <span className="font-bold">Offline Work Pack Active</span>
+              {syncMeta ? (
+                <span className="ml-1.5 text-amber-900">
+                  — Searching locally cached notifications &amp; orders synced on{' '}
+                  {new Date(syncMeta.lastSyncedAt).toLocaleString([], {
+                    day: '2-digit',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit'
+                  })}
+                  .
+                </span>
+              ) : (
+                <span className="ml-1.5 text-amber-900">
+                  — No Start-of-Day Work Pack cached yet. Blank Permit entry or reconnect sync is available.
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Error Banner */}
       {error && (
         <div role="alert" className="p-4 rounded-xl border border-rose-200 bg-rose-50/70 text-xs sm:text-sm text-rose-800 flex items-center gap-2.5">
@@ -944,9 +1006,11 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
                   <div className="space-y-2.5 pl-0 sm:pl-2">
                     {group.items.map((row) => {
                       const isChosen = chosen === row;
+                      const refKey = referenceKey(row);
+                      const queuedMatch = queuedByRefKey[refKey];
                       return (
                         <label
-                          key={referenceKey(row)}
+                          key={refKey}
                           className={`flex cursor-pointer items-start gap-3.5 p-3.5 sm:p-4 rounded-xl border transition-all ${
                             isChosen
                               ? 'border-[#006398] bg-sky-50/80 ring-2 ring-[#006398]/30 shadow-xs'
@@ -971,6 +1035,14 @@ export const PermitWorkSelectionStep: React.FC<Props> = ({
                               <span className="text-xs sm:text-sm font-bold text-slate-900">
                                 {row.JobDescription || 'Maintenance Work Reference'}
                               </span>
+                              {queuedMatch && (
+                                <span
+                                  className="px-2 py-0.2 rounded-full font-mono text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                                  title={`Permit already queued offline as ${queuedMatch.localId}`}
+                                >
+                                  Queued Offline ({queuedMatch.localId})
+                                </span>
+                              )}
                               {isChosen && (
                                 <span className="px-2 py-0.2 rounded-full font-mono text-[10px] font-bold bg-emerald-100 text-emerald-800">
                                   SELECTED

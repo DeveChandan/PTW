@@ -1,4 +1,9 @@
 import { initialPermitStatus, gasRequirementRow } from '../../ptw/prerequisites';
+import {
+  getPermitMaxRiskScore,
+  HIGH_RISK_APPROVAL_THRESHOLD,
+  COLD_WORK_MANDATORY_APPROVAL_THRESHOLD
+} from '../../ptw/approvalMatrix';
 import schema from '../permitCreateSchema.json';
 import { validateSitePermit, toSapPermitType, toNatwCode, toEquipCode } from '../../ptw/siteProcedure';
 import { PermitDeepInsertPayload } from '../../types/ptw.types';
@@ -204,13 +209,21 @@ export function preparePermitCreate(
     })
   );
 
-  // If Status is explicitly passed as 'APPR' and only primary permit type is cold work (no additional types added),
-  // post Status as 'APPR' (Approve) so system behaves synchronously without requiring approver sign-off.
-  const finalStatus = (payload.Status === 'APPR' && isOnlyColdWork)
+  // Pure Cold Work without Risk >= 4 (4-25 requires Approver I & II) can fast-track to 'APPR'.
+  // RiskLevel is sent on PermitInfo header (no longer on _HazardControl).
+  const maxHazardRiskScore = getPermitMaxRiskScore(payload);
+  const hasHighRiskEscalation = !isOnlyColdWork && maxHazardRiskScore > HIGH_RISK_APPROVAL_THRESHOLD;
+  const hasColdWorkRiskApproval = isOnlyColdWork && maxHazardRiskScore >= COLD_WORK_MANDATORY_APPROVAL_THRESHOLD;
+  const finalStatus = (payload.Status === 'APPR' && isOnlyColdWork && !hasHighRiskEscalation && !hasColdWorkRiskApproval)
     ? 'APPR'
     : status;
 
   body.Status = finalStatus;
+  if (payload.RiskLevel !== undefined && String(payload.RiskLevel).trim() !== '') {
+    body.RiskLevel = String(payload.RiskLevel).trim().slice(0, 10);
+  } else if (maxHazardRiskScore > 0) {
+    body.RiskLevel = String(maxHazardRiskScore);
+  }
   for (const [navigation, entity] of Object.entries(children)) {
     const rows = (payload as unknown as Record<string, unknown>)[navigation];
     if (!Array.isArray(rows) || !rows.length) continue;

@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
 import path from 'path';
 
 // https://vitejs.dev/config/
@@ -15,7 +16,50 @@ export default defineConfig(({ mode, command }) => {
   const proxyHeaders = sapClient ? { 'sap-client': sapClient } : undefined;
 
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      VitePWA({
+        base: './',
+        scope: './',
+        registerType: 'autoUpdate',
+        injectRegister: 'inline',
+        includeAssets: ['GFL-Logo.webp', 'fonts/*.woff2', 'fonts/*.ttf'],
+        manifest: {
+          name: 'GFL ChemSafe Permit To Work',
+          short_name: 'GFL PTW',
+          start_url: './',
+          scope: './',
+          display: 'standalone',
+          background_color: '#f8fafc',
+          theme_color: '#006398',
+          icons: [
+            {
+              src: './GFL-Logo.webp',
+              sizes: '192x192',
+              type: 'image/webp'
+            }
+          ]
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,woff2,webp,png,svg}'],
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/sap\/opu\//, /^\/sap\/bc\/ui2\//, /^\/sap\/public\//],
+          runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/sap/'),
+              handler: 'NetworkOnly'
+            }
+          ]
+        },
+        devOptions: {
+          enabled: false
+        }
+      })
+    ],
     // CRITICAL FOR SAP BSP:
     // Forces all asset references (<script src="./assets/...">) to be relative.
     // In SAP BSP, the app is served under /sap/bc/bsp/sap/<app_name>/

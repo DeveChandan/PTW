@@ -2,6 +2,7 @@ import {
   approvalGuidance,
   DOCUMENT_DECISIONS,
   fieldsFor,
+  isSectionDField,
   LIFECYCLE,
   NATURE_OF_WORK,
   PERMIT_CATEGORIES,
@@ -475,8 +476,12 @@ export function SiteProcedureStep({
         icon="assignment_ind"
       >
         <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {fieldsFor(types).map((field) => {
+          {(() => {
+            const visibleFields = fieldsFor(types).filter((field) => !isSectionDField(field.code));
+            if (visibleFields.length === 0) return null;
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {visibleFields.map((field) => {
               const isRequired = 'required' in field && field.required;
               const isDateTime = 'datetime' in field;
               const isPhone = field.code === 'FWCT' || field.code === 'SBCT' || ('phone' in field && Boolean((field as any).phone));
@@ -619,8 +624,10 @@ export function SiteProcedureStep({
                   )}
                 </div>
               );
-            })}
-          </div>
+                })}
+              </div>
+            );
+          })()}
 
           {/* Approval Planning Guidance Box */}
           <div className="ptw-card p-4 bg-slate-50/80 border-slate-200/90">

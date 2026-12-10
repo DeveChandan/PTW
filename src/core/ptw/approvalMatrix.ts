@@ -177,14 +177,119 @@ export interface PermitApprovalPolicyResult {
   timeBand: TimeBandDefinition;
   isApprovalRequired: boolean;
   workTypeLabel: string;
+  isHighRiskEscalation?: boolean;
+  maxRiskScore?: number;
+}
+
+export const COLD_WORK_MANDATORY_APPROVAL_THRESHOLD = 4;
+export const HIGH_RISK_APPROVAL_THRESHOLD = 12;
+
+export function parseRiskScoreValue(
+  rawScore?: string | number | null,
+  remarks?: string | null
+): number {
+  const raw = String(rawScore ?? '').trim().toUpperCase();
+  if (raw) {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num;
+    if (raw === 'CRIT') return 15;
+    if (raw === 'HIGH') return 12;
+    if (raw === 'MED') return 6;
+    if (raw === 'LOW') return 3;
+  }
+  const rem = String(remarks ?? '');
+  const scoreMatch = /SCORE\s*=\s*(\d{1,2})/i.exec(rem);
+  if (scoreMatch) {
+    const parsed = Number(scoreMatch[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
 }
 
 /**
- * Evaluates the required approvers for a permit based on its work type and time band.
+ * Computes the highest 5x5 Risk Matrix score across hazard control rows (and optional Remarks Score=N).
+ */
+export function getMaxHazardRiskScore(
+  hazards?: Array<{ HazardCode?: string; RiskLevel?: string | number | null; Remarks?: string | null }> | null
+): number {
+  if (!Array.isArray(hazards) || hazards.length === 0) return 0;
+  let maxScore = 0;
+  for (const h of hazards) {
+    if (!h) continue;
+    const score = parseRiskScoreValue(h.RiskLevel, h.Remarks);
+    if (score > maxScore) maxScore = score;
+  }
+  return maxScore;
+}
+
+/**
+ * Resolves the effective 5x5 Risk Score for a permit, prioritizing PermitInfo.RiskLevel
+ * and falling back to _HazardControl rows / Remarks for legacy permits.
+ */
+export function getPermitMaxRiskScore(
+  permit?: {
+    RiskLevel?: string | number | null;
+    _HazardControl?: Array<{ HazardCode?: string; RiskLevel?: string | number | null; Remarks?: string | null }> | null;
+  } | null
+): number {
+  if (!permit) return 0;
+  return Math.max(
+    parseRiskScoreValue(permit.RiskLevel),
+    getMaxHazardRiskScore(permit._HazardControl)
+  );
+}
+
+function applyHighRiskEscalation(
+  base: PermitApprovalPolicyResult,
+  maxRiskScore?: number,
+  isColdWork: boolean = false
+): PermitApprovalPolicyResult {
+  const score = Number(maxRiskScore || 0);
+  if (!Number.isFinite(score) || score <= 0) {
+    return base;
+  }
+
+  // Cold Work: 1-3 = no approval; 4-25 = mandatory 2-level approval (PTW_APPR1 + PTW_APPR2) only
+  if (isColdWork) {
+    if (score >= COLD_WORK_MANDATORY_APPROVAL_THRESHOLD) {
+      return {
+        ...base,
+        requiredRoles: ['PTW_APPR1', 'PTW_APPR2'],
+        isApprovalRequired: true,
+        isHighRiskEscalation: false,
+        maxRiskScore: score,
+        policyLabel: `${base.policyLabel} · Risk ${score} (4–25): Approver I & II Mandatory`
+      };
+    }
+    return base;
+  }
+
+  // All other work types: > 12 escalates to include 3rd-level Safety HOD / Dy Unit Head / Plant HOD
+  if (score > HIGH_RISK_APPROVAL_THRESHOLD) {
+    const escalatedRoles: ApprovalRole[] = base.requiredRoles.includes('PTW_APPR3')
+      ? [...base.requiredRoles]
+      : [...base.requiredRoles, 'PTW_APPR3'];
+
+    return {
+      ...base,
+      requiredRoles: escalatedRoles,
+      isApprovalRequired: true,
+      isHighRiskEscalation: true,
+      maxRiskScore: score,
+      policyLabel: `${base.policyLabel} · Risk ${score} > 12: Safety HOD / Plant HOD (3rd Level)`
+    };
+  }
+
+  return base;
+}
+
+/**
+ * Evaluates the required approvers for a permit based on its work type, time band, and max 5x5 risk score.
  */
 export function getRequiredApproversForPermit(
   permitType?: string,
-  timeBandOrTime?: TimeBandId | string | Date | null
+  timeBandOrTime?: TimeBandId | string | Date | null,
+  maxRiskScore?: number
 ): PermitApprovalPolicyResult {
   const timeBand =
     typeof timeBandOrTime === 'string' && (timeBandOrTime === 'DAY' || timeBandOrTime === 'EVENING' || timeBandOrTime === 'NIGHT')
@@ -198,29 +303,30 @@ export function getRequiredApproversForPermit(
 
   if (!rule) {
     if (timeBand.id === 'NIGHT') {
-      return {
+      return applyHighRiskEscalation({
         requiredRoles: ['PTW_APPR2'],
         policyLabel: 'Night Shift Policy: Approver II (Direct Shift Head)',
         timeBand,
         isApprovalRequired: true,
         workTypeLabel: permitType || 'Standard Work'
-      };
+      }, maxRiskScore);
     }
-    return {
+    return applyHighRiskEscalation({
       requiredRoles: ['PTW_APPR1', 'PTW_APPR2'],
       policyLabel: 'Standard Policy: Approver I And Approver II',
       timeBand,
       isApprovalRequired: true,
       workTypeLabel: permitType || 'Standard Work'
-    };
+    }, maxRiskScore);
   }
 
   const slot = timeBand.id === 'DAY' ? rule.day : timeBand.id === 'EVENING' ? rule.evening : rule.night;
-  return {
+  const isColdWork = rule.typeCodes.includes('COLD');
+  return applyHighRiskEscalation({
     requiredRoles: slot.roles,
     policyLabel: `${rule.workType} (${timeBand.shortLabel}): ${slot.label}`,
     timeBand,
     isApprovalRequired: slot.roles.length > 0,
     workTypeLabel: rule.workType
-  };
+  }, maxRiskScore, isColdWork);
 }

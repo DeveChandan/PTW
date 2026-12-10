@@ -88,6 +88,16 @@ import {
   IsolationTemplatesModal,
   type ApplyIsolationTemplatePayload
 } from '../isolation/IsolationTemplatesModal';
+import { isJsaHazardRow } from '../../core/ptw/jsaHazardMapper';
+import {
+  getMaxHazardRiskScore,
+  HIGH_RISK_APPROVAL_THRESHOLD,
+  COLD_WORK_MANDATORY_APPROVAL_THRESHOLD
+} from '../../core/ptw/approvalMatrix';
+import { useNetworkStatus } from '../../shared/hooks/useNetworkStatus';
+import type { QueuedPermitRecord } from '../../core/offline/offlineDb';
+import { offlineOutboxService } from '../../core/offline/offlineOutboxService';
+import { isNetworkUnreachableError } from '../../core/offline/offlineNetwork';
 
 /**
  * Formats the combined execution target: plant - department.
@@ -464,7 +474,6 @@ export function extractTemplateFromPermit(permit: PermitDeepInsertResponse | Per
     ItemNo: String(idx + 1),
     HazardCode: h.HazardCode || '',
     HazardDesc: h.HazardDesc || '',
-    RiskLevel: h.RiskLevel || 'MEDIUM',
     ControlCode: h.ControlCode || `${h.HazardCode || 'HAZ'}01`,
     ControlDesc: h.ControlDesc || '',
     ControlStatus: h.ControlStatus || 'OPEN',
@@ -552,6 +561,9 @@ interface PermitCreateModuleProps {
   onBack?: () => void;
   revisionPermit?: PermitDeepInsertResponse | null;
   onNavigateModule?: (moduleId: string) => void;
+  editingOutboxRecord?: QueuedPermitRecord | null;
+  onClearEditingOutbox?: () => void;
+  onOpenOutbox?: () => void;
 }
 
 export type TabKey = 'work' | 'general' | 'procedure' | 'ppe' | 'workers' | 'gas-isolation' | 'payload';
@@ -1286,9 +1298,20 @@ export function computeShiftValidityPreset(
   };
 }
 
-export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, onBack, revisionPermit, onNavigateModule }) => {
+export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({
+  user,
+  onBack,
+  revisionPermit,
+  onNavigateModule,
+  editingOutboxRecord,
+  onClearEditingOutbox,
+  onOpenOutbox
+}) => {
   // A new request starts without asserted work, crew or safety evidence.
   const [activeTab, setActiveTab] = useState<TabKey>('work');
+  const { isOnline, isSapReachable } = useNetworkStatus();
+  const isOfflineMode = !isOnline || !isSapReachable;
+  const [queuedReceipt, setQueuedReceipt] = useState<QueuedPermitRecord | null>(null);
 
   // Guarantee each wizard step/tab opens from the top (never scrolled down mid-way)
   useEffect(() => {
@@ -1712,6 +1735,135 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     setActiveTab('general');
   }, [revisionPermit]);
 
+  // Pre-populate form + attachments when editing a queued offline permit from the Outbox
+  useEffect(() => {
+    if (!editingOutboxRecord) return;
+    let active = true;
+    const payload = editingOutboxRecord.payload;
+    const isBlank =
+      Boolean(editingOutboxRecord.prepareOptions?.allowBlankReference) ||
+      payload.Aufnr?.trim().toUpperCase() === BLANK_PERMIT_AUFNR ||
+      (!payload.Aufnr?.trim() && !payload.Qmnum?.trim());
+
+    setIsBlankPermit(isBlank);
+    setIsTemplate(payload.IsTemplate === 'X');
+    setSubmissionResponse(null);
+    setQueuedReceipt(null);
+    setNotificationBanner(null);
+
+    if (payload.PermitType) setPermitType(payload.PermitType);
+    setAufnr(payload.Aufnr || '');
+    setQmnum(payload.Qmnum || '');
+    setAuart(payload.Auart || '');
+    setKtext((payload.Ktext || '').slice(0, 40));
+    setQmtxt((payload.Qmtxt || '').slice(0, 40));
+    setPersonResp(payload.PersonResp || user?.id || '');
+    setPlannerGroup(payload.PlannerGroup || '');
+    setPmBasicStartD(payload.PmBasicStartD || '');
+    setPmBasicFinishD(payload.PmBasicFinishD || '');
+    setPmFinalDueD(payload.PmFinalDueD || '');
+    setRevision(payload.Revision || '');
+    setPriority(payload.Priority || '');
+    setAssembly(payload.Assembly || '');
+    setEqunr(payload.Equnr || '');
+    setTplnr(payload.Tplnr || '');
+    setWerks(payload.Werks || DEFAULT_PLANT_CODE);
+    setArbpl(payload.Arbpl || '');
+    setWorkCenterDesc('');
+    setAreaLoc(payload.AreaLoc || '');
+    setJobDesc(payload.JobDesc || '');
+    setExecAgency(payload.ExecAgency || 'EMP');
+    if (payload.ExecDept) {
+      const parsed = parseCombinedExecutionTarget(payload.ExecDept);
+      setExecPlant(parsed.plant);
+      setExecDept(parsed.dept);
+    } else {
+      setExecPlant('');
+      setExecDept('');
+    }
+    setSupvName(payload.SupvName || '');
+    setSupvPhone(payload.SupvPhone || '');
+    setSafetyOfficer(payload.SafetyOfficer || '');
+    setShift(payload.Shift || 'G');
+    setPersonsQty(payload.PersonsQty || 0);
+    setValidFromD(payload.ValidFromD || '');
+    setValidFromT((payload.ValidFromT || '').slice(0, 5));
+    setValidToD(payload.ValidToD || '');
+    setValidToT((payload.ValidToT || '').slice(0, 5));
+    setGasTestFreqHr(payload.GasTestFreqHr || '2');
+    setCreatorComment(payload.CreatorComment || '');
+    setIsolationRequired((payload.IsolationRequired as Requirement) || ' ');
+    setGasTestRequired((payload.GasTestRequired as Requirement) || 'N');
+    setIsolationRefType(payload.IsolationRefType || '');
+    setIsolationNo(payload.IsolationNo || '');
+
+    if (!isBlank && (payload.Aufnr || payload.Qmnum)) {
+      setWorkSelection({
+        category: 'Corrective',
+        source: payload.Aufnr ? 'order' : 'notification',
+        fromDate: '',
+        toDate: '',
+        allDates: false,
+        orderType: payload.Auart || '',
+        referenceId: payload.Aufnr || payload.Qmnum || '',
+        reference: {
+          ReferenceId: payload.Aufnr || payload.Qmnum || '',
+          ReferenceSource: payload.Aufnr ? 'ORDER' : 'NOTIFICATION',
+          JobDescription: payload.JobDesc || '',
+          Plant: payload.Werks || '',
+          WorkCenter: payload.Arbpl || '',
+          WorkCenterDesc: '',
+          FunctionalLocation: payload.Tplnr || '',
+          EquipmentTag: payload.Equnr || '',
+          AreaLoc: payload.AreaLoc || '',
+          LocationDesc: payload.AreaLoc || '',
+          OrderNotifType: payload.Auart || '',
+          WorkCategory: 'Corrective',
+          WorkDate: '',
+          Priority: payload.Priority || '',
+          PlannerGroup: payload.PlannerGroup || '',
+          SystemStatus: '',
+          ColorNumber: 0
+        }
+      });
+    } else {
+      setWorkSelection(null);
+    }
+
+    const extracted = extractTemplateFromPermit(payload as unknown as PermitDeepInsertResponse);
+    setWorkers(payload._Worker && payload._Worker.length > 0 ? payload._Worker : extracted.workers);
+    setPpeItems(payload._PPE && payload._PPE.length > 0 ? payload._PPE : extracted.ppeItems);
+    setHazards(payload._HazardControl && payload._HazardControl.length > 0 ? payload._HazardControl : extracted.hazards);
+    setSafetyChecklist(extracted.safetyChecklist.filter(isCustomSafetyChecklistItem));
+    setIsolations(payload._Isolation || []);
+
+    setSitePlan((prev) => ({
+      ...prev,
+      additionalTypes: extracted.additionalTypes,
+      nature: extracted.nature,
+      tools: extracted.tools,
+      fields: sanitizeSitePlanFieldsMap({
+        ...(extracted.otherNature ? { OTHER_NATURE: extracted.otherNature } : {}),
+        ...(extracted.otherTools ? { OTHER_TOOLS: extracted.otherTools } : {}),
+        ...extracted.safetySitePlanFields
+      }),
+      checks: extracted.safetyChecks
+    }));
+
+    void offlineOutboxService.getAttachments(editingOutboxRecord.localId).then((files) => {
+      if (!active) return;
+      setSelectedAttachments(files);
+    });
+
+    setActiveTab('general');
+    toast.info(`Editing offline queued permit ${editingOutboxRecord.localId}. Save again to update the outbox.`, {
+      title: 'Offline Outbox Edit'
+    });
+    return () => {
+      active = false;
+    };
+  }, [editingOutboxRecord, user?.id]);
+
   // Unified datetime-local values (YYYY-MM-DDTHH:mm) - without seconds
   const validFromDateTime = useMemo(() => {
     if (!validFromD || !validFromT) return '';
@@ -1951,7 +2103,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
   const [hazards, setHazards] = useState<HazardControlRecord[]>([]);
   // Selected Hazard for the 5x5 Risk Matrix
   const [selectedHazardIdx, setSelectedHazardIdx] = useState<number>(0);
-  const [selectedMatrixCell, setSelectedMatrixCell] = useState<{ c: number; l: number }>({ c: 4, l: 4 });
+  const [selectedMatrixCell, setSelectedMatrixCell] = useState<{ c: number; l: number }>({ c: 1, l: 1 });
 
   const [isolations, setIsolations] = useState<IsolationRecord[]>([]);
   // UI state for Submitting & Modals
@@ -2767,6 +2919,18 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     return additional.length === 0;
   }, [permitType, sitePlan.additionalTypes]);
 
+  const selectedMatrixScore = useMemo(
+    () => getRiskMatrixCell(selectedMatrixCell.c, selectedMatrixCell.l).score,
+    [selectedMatrixCell]
+  );
+  const maxHazardRiskScore = useMemo(
+    () => Math.max(selectedMatrixScore, getMaxHazardRiskScore(hazards)),
+    [selectedMatrixScore, hazards]
+  );
+  const hasHighRiskEscalation = !isOnlyColdWork && maxHazardRiskScore > HIGH_RISK_APPROVAL_THRESHOLD;
+  const hasColdWorkRiskApproval = isOnlyColdWork && maxHazardRiskScore >= COLD_WORK_MANDATORY_APPROVAL_THRESHOLD;
+  const canFastTrackColdWork = isOnlyColdWork && !hasHighRiskEscalation && !hasColdWorkRiskApproval;
+
   // Overall statistics across all active categories
   const overallChecklistStats = useMemo(() => {
     let yes = 0;
@@ -2949,6 +3113,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     }
   };
 
+  const requiresAutoGasTest = (primary: string, additional: string[] = []): boolean => {
+    const all = [primary, ...additional].map((t) => (toSapPermitType(t) || t || '').trim().toUpperCase());
+    return all.includes('HOT') || all.includes('CONF') || all.includes('CSE');
+  };
+
   const handleSelectPermitType = async (rawCode: string) => {
     const sapCode = toSapPermitType(rawCode) || rawCode;
     const currentPrimarySap = toSapPermitType(permitType) || permitType;
@@ -2966,15 +3135,19 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       return;
     }
 
+    const nextAdditional = (sitePlan.additionalTypes || []).filter((c) => {
+      const cSap = toSapPermitType(c) || c;
+      return c !== sapCode && c !== rawCode && cSap !== sapCode;
+    });
     setPermitType(sapCode);
     // If newly selected primary was in additionalTypes, remove it from additionalTypes
     setSitePlan((prev) => ({
       ...prev,
-      additionalTypes: (prev.additionalTypes || []).filter((c) => {
-        const cSap = toSapPermitType(c) || c;
-        return c !== sapCode && c !== rawCode && cSap !== sapCode;
-      })
+      additionalTypes: nextAdditional
     }));
+    if (requiresAutoGasTest(sapCode, nextAdditional)) {
+      setGasTestRequired('Y');
+    }
   };
 
   const handleToggleAdditionalType = (rawCode: string) => {
@@ -2997,6 +3170,9 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       ...prev,
       additionalTypes: next.additionalTypes,
     }));
+    if (requiresAutoGasTest(next.primaryType, next.additionalTypes)) {
+      setGasTestRequired('Y');
+    }
   };
 
   const handleOtherScopeChange = (val: string) => {
@@ -3051,6 +3227,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     isolationApi.list().then((list) => {
       setAvailableIsolations(list.map((i) => i.IsolationNo));
     }).catch(reason => {
+      if (isOfflineMode || isNetworkUnreachableError(reason)) {
+        console.warn('[PermitCreateModule] Isolation list skipped in offline mode:', reason);
+        return;
+      }
       const errMsg = reason instanceof Error ? reason.message : 'Unable to load isolation certificates from SAP.';
       toast.error(errMsg, { title: 'Isolation Registry' });
       setNotificationBanner({ type: 'error', message: errMsg });
@@ -3609,7 +3789,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
           ItemNo: String(hazards.length + 1),
           HazardCode: code,
           HazardDesc: newHazardDesc.toUpperCase(),
-          RiskLevel: cellDef.sapRiskLevel,
           ControlCode: cCode,
           ControlDesc: newControlDesc,
           ControlStatus: 'OPEN',
@@ -3898,7 +4077,6 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       ItemNo: nextItemNo,
       HazardCode: code,
       HazardDesc: newHazardDesc.toUpperCase(),
-      RiskLevel: cellDef.sapRiskLevel,
       ControlCode: cCode,
       ControlDesc: newControlDesc,
       ControlStatus: 'OPEN',
@@ -3921,7 +4099,11 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     const cellDef = getRiskMatrixCell(consequence, likelihood);
 
     setHazards((prev) =>
-      prev.map((h, i) => (i === selectedHazardIdx ? { ...h, RiskLevel: cellDef.sapRiskLevel } : h))
+      prev.map((h, i) =>
+        i === selectedHazardIdx || isJsaHazardRow(h)
+          ? { ...h, RiskLevel: cellDef.sapRiskLevel }
+          : h
+      )
     );
   };
 
@@ -3986,9 +4168,10 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
       GasTestFreqHr: (gasTestRequired === 'Y' || gasTestRequired === 'X') ? gasTestFreqHr : '',
       GasTestRequired: (gasTestRequired === 'Y' || gasTestRequired === 'X') ? 'X' : ' ',
-      Status: isOnlyColdWork
+      Status: canFastTrackColdWork
         ? 'APPR'
         : (isolationRequired && gasTestRequired ? initialPermitStatus(isolationRequired, gasTestRequired) : 'INTD'),
+      RiskLevel: String(maxHazardRiskScore),
 
       RefPermitNo: '',
 
@@ -4227,6 +4410,14 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
 
     // If revising an existing rejected permit (non-empty Permit_No), update changed fields and execute .Resubmit
     if (isRevisionMode && revisionPermit) {
+      if (isOfflineMode) {
+        submissionLock.current = false;
+        setIsSubmitting(false);
+        toast.warning('Revising & resubmitting an existing SAP permit requires a live SAP connection.', {
+          title: 'Online SAP Connection Required'
+        });
+        return;
+      }
       try {
         const updates: Partial<PermitInfoRecord> = {
           JobDesc: jobDesc,
@@ -4262,6 +4453,34 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
       } catch (err: any) {
         toast.error(err?.message || 'Failed to resubmit permit to SAP Gateway.', {
           title: 'Resubmission Failed'
+        });
+      } finally {
+        submissionLock.current = false;
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    // Offline Submit Path: persist full validated payload + attachment Blobs into IndexedDB Outbox
+    if (isOfflineMode) {
+      try {
+        const queued = await offlineOutboxService.queuePermit({
+          userId: user.id,
+          payload: fullPayload,
+          prepareOptions: { allowBlankReference: isBlankPermit },
+          attachments: selectedAttachments,
+          existingLocalId: editingOutboxRecord?.localId
+        });
+        clearDraft();
+        onClearEditingOutbox?.();
+        setQueuedReceipt(queued);
+        toast.success(
+          `Permit ${queued.localId} queued offline and ready to sync when SAP reconnects.`,
+          { title: 'Queued Offline', duration: 6000 }
+        );
+      } catch (queueErr: any) {
+        toast.error(queueErr?.message || 'Failed to save permit to offline outbox.', {
+          title: 'Offline Queue Error'
         });
       } finally {
         submissionLock.current = false;
@@ -4402,7 +4621,29 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
         message: successMsg
       });
     } catch (err: any) {
-      if (err instanceof PermitCreateUnconfirmedError) setCreationUncertain(true);
+      if (err instanceof PermitCreateUnconfirmedError) {
+        setCreationUncertain(true);
+      } else if (isNetworkUnreachableError(err)) {
+        try {
+          const queued = await offlineOutboxService.queuePermit({
+            userId: user.id,
+            payload: fullPayload,
+            prepareOptions: { allowBlankReference: isBlankPermit },
+            attachments: selectedAttachments,
+            existingLocalId: editingOutboxRecord?.localId
+          });
+          clearDraft();
+          onClearEditingOutbox?.();
+          setQueuedReceipt(queued);
+          toast.warning(
+            `SAP connection dropped before submission. Saved as ${queued.localId} in your Offline Outbox.`,
+            { title: 'Saved to Offline Outbox', duration: 7000 }
+          );
+          return;
+        } catch (queueFallbackErr) {
+          console.error('[PermitCreateModule] Offline fallback queue failed:', queueFallbackErr);
+        }
+      }
       console.error('[PermitCreateModule] Submit error:', err);
       let errMsg = err.message || 'Failed to submit permit to SAP Gateway.';
       if (typeof errMsg === 'string') {
@@ -4448,6 +4689,84 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
     { key: 'payload', label: '7. Review & Submit', shortLabel: 'Review & Send', icon: 'verified' }
   ];
 
+  if (queuedReceipt) return (
+    <div className="relative">
+      <section className="no-print mx-auto mt-10 max-w-2xl rounded-2xl border border-amber-300 bg-white p-8 shadow-sm">
+        <div className="flex items-center gap-3 text-amber-900">
+          <div className="w-12 h-12 rounded-xl bg-amber-100 flex items-center justify-center text-amber-700">
+            <span className="material-symbols-outlined text-[28px]">schedule</span>
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold">Permit Queued Offline</h1>
+            <p className="text-xs text-amber-700 font-mono">
+              Saved locally in IndexedDB Outbox — auto-syncs when SAP Gateway reconnects
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-6 p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2 text-sm">
+          <div className="flex justify-between items-center py-1 border-b border-amber-200/60">
+            <span className="text-slate-600 font-medium">Offline Reference ID:</span>
+            <span className="font-mono font-bold text-lg text-amber-900 bg-white px-2.5 py-0.5 rounded border border-amber-300">
+              {queuedReceipt.localId}
+            </span>
+          </div>
+          <div className="flex justify-between items-center py-1 border-b border-amber-200/60">
+            <span className="text-slate-600 font-medium">Permit Type &amp; Plant:</span>
+            <span className="font-mono font-bold text-slate-800">
+              {queuedReceipt.payload.PermitType || 'COLD'} · Plant {queuedReceipt.plant}
+            </span>
+          </div>
+          <div className="flex justify-between items-center py-1">
+            <span className="text-slate-600 font-medium">Queued Attachments:</span>
+            <span className="font-mono text-xs text-slate-700">
+              {queuedReceipt.attachmentCount} file(s) preserved
+            </span>
+          </div>
+        </div>
+
+        <p className="mt-4 text-xs text-slate-600 leading-relaxed">
+          You can continue creating more offline permits right now. Once internet or VPN connectivity is restored, open the Offline Pack &amp; Outbox to sync queued permits to SAP.
+        </p>
+
+        <div className="mt-6 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setQueuedReceipt(null);
+              resetPreparationForNewContext();
+              setWorkSelection(null);
+              setIsBlankPermit(false);
+              setSelectedAttachments([]);
+              setActiveTab('work');
+            }}
+            className="flex-1 px-4 py-2.5 bg-[#006398] hover:bg-[#004f7a] text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2"
+          >
+            <span className="material-symbols-outlined text-[17px]">edit</span>
+            <span>Create Next Permit</span>
+          </button>
+          {onOpenOutbox && (
+            <button
+              type="button"
+              onClick={onOpenOutbox}
+              className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[17px]">schedule</span>
+              <span>View Outbox</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-4 py-2.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5"
+          >
+            <span>Return to Launchpad</span>
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+
   if (submissionResponse) return (
     <div className="relative">
       <section className="no-print mx-auto mt-10 max-w-2xl rounded-2xl border border-emerald-200 bg-white p-8 shadow-sm">
@@ -4476,7 +4795,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                   ? 'text-indigo-700 bg-indigo-50 border border-indigo-200'
                   : 'text-amber-700 bg-amber-50 border border-amber-200'
               }`}>
-              {submissionResponse.Status || fullPayload.Status || (isOnlyColdWork ? 'APPR' : 'CRTD')}
+              {submissionResponse.Status || fullPayload.Status || (canFastTrackColdWork ? 'APPR' : 'CRTD')}
             </span>
           </div>
           <div className="flex justify-between items-center py-1">
@@ -4685,9 +5004,17 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                   title={blockingValidation ? `Blocked: ${blockingValidation.message}. Click to jump to field.` : 'Submit Permit to SAP'}
                 >
                   <span className="material-symbols-outlined text-[15px]">
-                    {isSubmitting ? 'sync' : blockingValidation ? 'warning' : 'send'}
+                    {isSubmitting ? 'sync' : blockingValidation ? 'warning' : isOfflineMode && !isRevisionMode ? 'cloud_off' : 'send'}
                   </span>
-                  <span>{isSubmitting ? 'Posting...' : blockingValidation ? 'Fix Issue' : 'Submit'}</span>
+                  <span>
+                    {isSubmitting
+                      ? 'Saving...'
+                      : blockingValidation
+                      ? 'Fix Issue'
+                      : isOfflineMode && !isRevisionMode
+                      ? 'Queue Offline'
+                      : 'Submit'}
+                  </span>
                 </button>
               )}
             </div>
@@ -5016,6 +5343,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                     onMatrixCellClick={handleMatrixCellClick}
                     userPersonResp={user?.id || personResp}
                     permitNo={permitNo}
+                    plant={werks}
                     permitType={permitType}
                     additionalTypes={sitePlan.additionalTypes || []}
                     jobDesc={jobDesc}
@@ -6381,12 +6709,16 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                       <p className="mt-2.5 text-xs text-slate-600 font-sans leading-relaxed">
                         {!isolationRequired || !gasTestRequired
                           ? 'Select both requirements to determine the initial permit status.'
-                          : isOnlyColdWork
+                          : canFastTrackColdWork
                             ? 'Initial Status: APPR (Approved). Cold Work without additional categories does not require approver sign-off and is pre-authorized synchronously.'
-                            : initialPermitStatus(isolationRequired, gasTestRequired) === 'INTD'
-                              ? 'Initial Status: INTD. Initial gas-test approval must be completed in SAP before CRTD.'
-                              : 'Initial Status: CRTD. Gas testing is not required; permit starts directly in CRTD.'}{' '}
-                        {isOnlyColdWork ? 'Directly authorized for field execution.' : 'CRTD does not authorize field work.'}
+                            : hasHighRiskEscalation
+                              ? `Initial Status: ${initialPermitStatus(isolationRequired, gasTestRequired)}. High Risk Score (${maxHazardRiskScore} > 12) escalates to Safety HOD / Plant HOD (3rd Level Approval).`
+                              : hasColdWorkRiskApproval
+                                ? `Initial Status: ${initialPermitStatus(isolationRequired, gasTestRequired)}. Cold Work Risk Score (${maxHazardRiskScore} in 4–25) requires mandatory Approver I & Approver II sign-off.`
+                                : initialPermitStatus(isolationRequired, gasTestRequired) === 'INTD'
+                                ? 'Initial Status: INTD. Initial gas-test approval must be completed in SAP before CRTD.'
+                                : 'Initial Status: CRTD. Gas testing is not required; permit starts directly in CRTD.'}{' '}
+                        {canFastTrackColdWork ? 'Directly authorized for field execution.' : 'CRTD does not authorize field work.'}
                       </p>
                     </div>
                     {gasTestRequired === 'Y' && (
@@ -7090,7 +7422,7 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                         <div className="p-2 bg-white/80 rounded border border-emerald-100">
                           <span className="text-[10px] text-slate-500 block">Initial Status</span>
                           <span className="font-mono font-bold text-amber-700">
-                            {isOnlyColdWork
+                            {canFastTrackColdWork
                               ? 'APPR (Approved)'
                               : initialPermitStatus(isolationRequired, gasTestRequired || 'N') === 'INTD'
                               ? 'INTD (Initiated)'
@@ -7498,20 +7830,30 @@ export const PermitCreateModule: React.FC<PermitCreateModuleProps> = ({ user, on
                 className={`px-5 py-1.5 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer ${
                   blockingValidation
                     ? 'bg-amber-600 hover:bg-amber-700 text-white ring-1 ring-amber-400'
+                    : isOfflineMode && !isRevisionMode
+                    ? 'bg-amber-700 hover:bg-amber-800 text-white'
                     : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                 } disabled:opacity-50`}
-                title={blockingValidation ? `Submission blocked: ${blockingValidation.message}. Click to jump to field.` : 'Submit Permit Request to SAP'}
+                title={
+                  blockingValidation
+                    ? `Submission blocked: ${blockingValidation.message}. Click to jump to field.`
+                    : isOfflineMode && !isRevisionMode
+                    ? 'Save permit to Offline Outbox for sync when SAP reconnects'
+                    : 'Submit Permit Request to SAP'
+                }
               >
                 <span className="material-symbols-outlined text-[17px]">
-                  {isSubmitting ? 'sync' : blockingValidation ? 'warning' : 'verified'}
+                  {isSubmitting ? 'sync' : blockingValidation ? 'warning' : isOfflineMode && !isRevisionMode ? 'cloud_off' : 'verified'}
                 </span>
                 <span>
                   {isSubmitting
-                    ? 'Submitting to SAP...'
+                    ? 'Saving...'
                     : blockingValidation
                     ? 'Fix Missing Requirement'
                     : isRevisionMode
                     ? 'Save Changes & Resubmit for Approval'
+                    : isOfflineMode
+                    ? 'Queue Permit Offline'
                     : 'Create permit request'}
                 </span>
               </button>
